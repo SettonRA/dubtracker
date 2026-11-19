@@ -7,15 +7,15 @@ Served at **https://dubs.cineclark.studio**.
 ## How it works
 
 1. Loads the persisted release list from `./data/releases.json` on startup.
-2. Polls the r/Animedubs **RSS feed** every 15–25 min, filters posts that look
+2. Polls the r/Animedubs **Arctic Shift archive** (Reddit blocks server-side RSS) every 15–25 min, filters posts that look
    like dub releases, merges + de-dupes, keeps the 100 most recent.
 3. Every 2 h, checks older posts and drops any that were deleted/removed.
 4. Any change is written back to `./data/releases.json` (debounced 1 s).
 5. Serves a REST API + static frontend (auto-refreshes every 5 min).
 
 > Reddit's unauthenticated JSON API 403s server-side, so there's **no multi-day
-> backfill** — the persisted file *is* the history; RSS keeps it current. A
-> brand-new deployment starts with whatever's in the current RSS window and
+> backfill** — the persisted file *is* the history; the archive keeps it current. A
+> brand-new deployment starts with whatever's in the current archive window and
 > fills in over the following days.
 
 ## Deployment (Docker01)
@@ -45,7 +45,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ## API
 
 - `GET /api/releases` — the tracked releases + `lastUpdated`
-- `GET /api/refresh` — force an RSS fetch now
+- `GET /api/refresh` — force a fetch now
 - `GET /api/cleanup` — force the deleted-post check now
 
 ## License

@@ -1,29 +1,20 @@
 const express = require('express');
-const Parser = require('rss-parser');
 const path = require('path');
 const fs = require('fs');
 
 const app = express();
-const parser = new Parser({
-  customFields: {
-    item: [['content:encoded', 'contentEncoded']]
-  },
-  requestOptions: {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36'
-    }
-  }
-});
 
 const PORT = process.env.PORT || 3000;
-const RSS_URL = 'https://www.reddit.com/r/Animedubs/new/.rss';
+// Reddit blocks unauthenticated RSS/JSON from server IPs (429/404) and no longer
+// approves new API apps, so posts come from the Arctic Shift community archive.
+const ARCHIVE_API = process.env.ARCHIVE_API || 'https://arctic-shift.photon-reddit.com/api';
+const SUBREDDIT = 'Animedubs';
 const REQUEST_HEADERS = {
-  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36'
+  'User-Agent': 'dubtracker/1.0 (+https://dubs.cineclark.studio)'
 };
 
 // Release list. Kept in memory for serving; persisted to a JSON file on the
-// bind-mounted ./data dir so it survives restarts (Reddit's unauthenticated
-// JSON API 403s server-side, so there's no multi-day backfill to fall back on).
+// bind-mounted ./data dir so it survives restarts.
 let dubReleases = [];
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
@@ -84,37 +75,31 @@ function extractPostFullname(release) {
 async function checkForDeletedPosts() {
   if (dubReleases.length === 0) return 0;
 
-  // Only check posts older than 24 hours to reduce API load
+  // Only check posts older than 24 hours
   const cutoff = Date.now() - (24 * 60 * 60 * 1000);
-  const toCheck = dubReleases.filter(r => r.timestamp < cutoff);
-  if (toCheck.length === 0) return 0;
+  const ids = dubReleases
+    .filter(r => r.timestamp < cutoff)
+    .map(r => extractPostFullname(r))
+    .filter(Boolean)
+    .map(fn => fn.replace(/^t3_/, ''));
+  if (ids.length === 0) return 0;
 
   const deletedFullnames = new Set();
 
-  for (const release of toCheck) {
-    const fn = extractPostFullname(release);
-    if (!fn) continue;
-
-    const postId = fn.replace(/^t3_/, '');
-    const url = `https://www.reddit.com/r/Animedubs/comments/${postId}.json`;
-
+  for (let i = 0; i < ids.length; i += 100) {
+    const batch = ids.slice(i, i + 100);
     try {
-      const response = await fetch(url, { headers: REQUEST_HEADERS });
-      if (response.status === 404) {
-        deletedFullnames.add(fn);
-      } else if (response.ok) {
-        const data = await response.json();
-        const post = data?.[0]?.data?.children?.[0]?.data;
-        if (post && (post.author === '[deleted]' || post.removed_by_category)) {
-          deletedFullnames.add(fn);
+      const response = await fetch(`${ARCHIVE_API}/posts/ids?ids=${batch.join(',')}`, { headers: REQUEST_HEADERS });
+      if (!response.ok) continue;
+      const { data } = await response.json();
+      for (const post of data || []) {
+        if (post.author === '[deleted]' || post.removed_by_category) {
+          deletedFullnames.add(`t3_${post.id}`);
         }
       }
     } catch (err) {
       // Skip on network error, will retry next cleanup cycle
     }
-
-    // Pace requests to avoid rate limiting
-    await new Promise(resolve => setTimeout(resolve, 500));
   }
 
   if (deletedFullnames.size > 0) {
@@ -151,41 +136,38 @@ function mergeReleases(releases) {
   saveReleases();
 }
 
-function mapRssItemToRelease(item) {
+function mapPostToRelease(post) {
+  const ms = post.created_utc * 1000;
   return {
-    id: normalizeRedditId(item.id || item.guid),
-    title: item.title,
-    link: item.link,
-    published: item.pubDate,
-    author: item.author || 'Unknown',
-    contentSnippet: item.contentSnippet || '',
-    timestamp: new Date(item.pubDate).getTime()
+    id: `t3_${post.id}`,
+    title: post.title,
+    link: `https://www.reddit.com${post.permalink}`,
+    published: new Date(ms).toISOString(),
+    author: `/u/${post.author || 'Unknown'}`,
+    contentSnippet: post.selftext || '',
+    timestamp: ms
   };
 }
 
-// Function to fetch and parse Reddit RSS feed
+// Fetch recent r/Animedubs posts from the Arctic Shift archive
 async function fetchDubReleases() {
   try {
-    console.log('Fetching Reddit RSS feed...');
-    const feed = await parser.parseURL(RSS_URL);
-    
-    // Debug: Log first item to see structure
-    if (feed.items.length > 0) {
-      console.log('Sample item:', JSON.stringify(feed.items[0], null, 2));
-    }
+    console.log('Fetching recent posts from Arctic Shift...');
+    const url = `${ARCHIVE_API}/posts/search?subreddit=${SUBREDDIT}&limit=100&sort=desc`;
+    const response = await fetch(url, { headers: REQUEST_HEADERS });
+    if (!response.ok) throw new Error(`Status code ${response.status}`);
+    const body = await response.json();
+    if (!Array.isArray(body.data)) throw new Error(body.error || 'Unexpected response');
 
-    const newReleases = feed.items
-      .filter(item => {
-        const result = isDubRelease(item.title, item.author);
-        console.log(`Filtering: "${item.title}" by "${item.author}" -> ${result}`);
-        return result;
-      })
-      .map(mapRssItemToRelease)
+    const newReleases = body.data
+      .filter(post => isDubRelease(post.title, post.author))
+      .map(mapPostToRelease)
       .sort((a, b) => b.timestamp - a.timestamp);
 
     const countBefore = dubReleases.length;
     mergeReleases(newReleases);
     const addedCount = dubReleases.length - countBefore;
+    console.log(`Fetched ${body.data.length} post(s), ${newReleases.length} match the dub filter`);
 
     if (addedCount > 0) {
       console.log(`Found ${addedCount} new dub release(s)`);
@@ -193,7 +175,7 @@ async function fetchDubReleases() {
 
     return newReleases;
   } catch (error) {
-    console.error('Error fetching RSS feed:', error.message);
+    console.error('Error fetching posts:', error.message);
     return [];
   }
 }
@@ -227,7 +209,7 @@ app.get('/api/cleanup', async (req, res) => {
   res.json({ success: true, removed, remaining: dubReleases.length });
 });
 
-// Load the persisted list, then top it up from RSS — retrying a few times so a
+// Load the persisted list, then top it up from the archive — retrying a few times so a
 // transient network/DNS hiccup on boot doesn't leave the list stale.
 async function bootstrapReleases() {
   loadReleases();
