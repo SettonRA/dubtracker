@@ -263,3 +263,17 @@ footer a:hover {
     }
 
 }
+
+.remove-btn {
+    background: transparent;
+    border: 1px solid #555;
+    border-radius: 6px;
+    cursor: pointer;
+    padding: 4px 8px;
+    margin-left: 6px;
+}
+
+.remove-btn:hover {
+    background: #8b2a2a;
+    border-color: #8b2a2a;
+}

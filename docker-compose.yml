@@ -7,6 +7,8 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      # Enables manual removal of entries (set in .env next to this file; unset = disabled)
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
     volumes:
       # Release list is persisted here (survives restarts / redeploys).
       - ./data:/app/data

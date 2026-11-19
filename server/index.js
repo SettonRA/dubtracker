@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 
 const app = express();
 
@@ -19,6 +20,32 @@ let dubReleases = [];
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
 const STORE_FILE = path.join(DATA_DIR, 'releases.json');
+const REMOVED_FILE = path.join(DATA_DIR, 'removed.json');
+
+// Manual removal is gated by a shared token (the site itself is public).
+// If ADMIN_TOKEN is unset, removal is disabled entirely.
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+
+// IDs removed by hand — kept so the next fetch doesn't re-add them.
+let removedIds = new Set();
+
+function loadRemoved() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(REMOVED_FILE, 'utf8'));
+    if (Array.isArray(parsed)) removedIds = new Set(parsed);
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error('Could not load removed list:', err.message);
+  }
+}
+
+function saveRemoved() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(REMOVED_FILE, JSON.stringify([...removedIds]), 'utf8');
+  } catch (err) {
+    console.error('Could not save removed list:', err.message);
+  }
+}
 
 function loadReleases() {
   try {
@@ -118,7 +145,7 @@ async function checkForDeletedPosts() {
 }
 
 function mergeReleases(releases) {
-  const merged = [...releases, ...dubReleases];
+  const merged = [...releases, ...dubReleases].filter(r => !removedIds.has(r.id));
   const deduped = [];
   const seenIds = new Set();
 
@@ -197,6 +224,25 @@ app.get('/api/releases', (req, res) => {
   });
 });
 
+// Manually remove an entry (requires the admin token)
+app.delete('/api/releases/:id', (req, res) => {
+  if (!ADMIN_TOKEN) return res.status(403).json({ error: 'Removal is disabled' });
+  const given = Buffer.from(req.get('x-admin-token') || '');
+  const expected = Buffer.from(ADMIN_TOKEN);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+    return res.status(401).json({ error: 'Invalid token' });
+  }
+  const id = req.params.id;
+  const before = dubReleases.length;
+  dubReleases = dubReleases.filter(r => r.id !== id);
+  if (dubReleases.length === before) return res.status(404).json({ error: 'Not found' });
+  removedIds.add(id);
+  saveRemoved();
+  saveReleases();
+  console.log(`Manually removed ${id}`);
+  res.json({ success: true, remaining: dubReleases.length });
+});
+
 // API endpoint to manually trigger refresh
 app.get('/api/refresh', async (req, res) => {
   await fetchDubReleases();
@@ -212,6 +258,7 @@ app.get('/api/cleanup', async (req, res) => {
 // Load the persisted list, then top it up from the archive — retrying a few times so a
 // transient network/DNS hiccup on boot doesn't leave the list stale.
 async function bootstrapReleases() {
+  loadRemoved();
   loadReleases();
   for (let attempt = 1; attempt <= 5; attempt++) {
     const items = await fetchDubReleases();

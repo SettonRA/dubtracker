@@ -3,6 +3,21 @@ const AUTO_REFRESH_INTERVAL = 5 * 60 * 1000;
 
 let autoRefreshTimer = null;
 
+// Admin mode: visit /?admin once to enter the token; it's kept in this browser.
+// Without it no remove buttons are shown (the server also enforces the token).
+let adminToken = '';
+try {
+    if (new URLSearchParams(location.search).has('admin')) {
+        const entered = prompt('Admin token (leave blank to turn admin mode off):');
+        if (entered !== null) {
+            if (entered) localStorage.setItem('adminToken', entered);
+            else localStorage.removeItem('adminToken');
+        }
+        history.replaceState(null, '', location.pathname);
+    }
+    adminToken = localStorage.getItem('adminToken') || '';
+} catch (e) { /* storage blocked: admin mode unavailable */ }
+
 // Fetch and display releases
 async function fetchReleases() {
     const loadingEl = document.getElementById('loading');
@@ -86,6 +101,7 @@ function createReleaseCard(release) {
             <button class="download-btn" data-title="${escapeHtml(release.title)}" title="Add to Sonarr">
                 ⬇️
             </button>
+            ${adminToken ? '<button class="remove-btn" title="Remove this entry">🗑️</button>' : ''}
         </div>
     `;
 
@@ -93,7 +109,35 @@ function createReleaseCard(release) {
     const downloadBtn = card.querySelector('.download-btn');
     downloadBtn.addEventListener('click', () => openInSonarr(downloadBtn));
 
+    const removeBtn = card.querySelector('.remove-btn');
+    if (removeBtn) removeBtn.addEventListener('click', () => removeRelease(release));
+
     return card;
+}
+
+// Remove an entry after confirmation
+async function removeRelease(release) {
+    if (!confirm(`Remove this entry?
+
+${release.title}
+
+It won't come back on the next refresh.`)) return;
+    try {
+        const response = await fetch(`/api/releases/${encodeURIComponent(release.id)}`, {
+            method: 'DELETE',
+            headers: { 'X-Admin-Token': adminToken }
+        });
+        if (response.status === 401) {
+            localStorage.removeItem('adminToken');
+            adminToken = '';
+            alert('Admin token was rejected. Visit /?admin to enter it again.');
+        } else if (!response.ok && response.status !== 404) {
+            alert('Could not remove the entry.');
+        }
+    } catch (error) {
+        alert('Could not remove the entry.');
+    }
+    fetchReleases();
 }
 
 // Calculate time ago
