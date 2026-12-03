@@ -54,11 +54,11 @@ function filterParams() {
     return p;
 }
 
-// Admin mode: the footer Admin button (tailnet only) asks for the token once and keeps it
-// in this browser. Remove buttons only show on the tailnet with a token set; the server
-// requires both again before it deletes anything.
-let adminToken = '';
-try { adminToken = localStorage.getItem('adminToken') || ''; } catch (e) { /* storage blocked: admin mode unavailable */ }
+// Admin mode: the footer Admin button (tailnet only) toggles it, remembered in this browser.
+// Remove buttons show only on the tailnet with admin mode on; the server independently
+// refuses admin actions from anywhere but the tailnet.
+let adminMode = false;
+try { adminMode = localStorage.getItem('adminMode') === '1'; } catch (e) { /* storage blocked: stays off after reload */ }
 
 
 const els = {
@@ -276,7 +276,7 @@ function createReleaseCard(release) {
             <button class="download-btn" data-title="${escapeHtml(release.title)}" title="Add to Sonarr">
                 \u2b07\ufe0f
             </button>
-            ${onTailnet && adminToken ? '<button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
+            ${onTailnet && adminMode ? '<button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
         </div>
     `;
 
@@ -298,15 +298,9 @@ ${release.title}
 It won't come back on the next refresh.`)) return;
     try {
         const response = await fetch(`/api/releases/${encodeURIComponent(release.id)}`, {
-            method: 'DELETE',
-            headers: { 'X-Admin-Token': adminToken }
+            method: 'DELETE'
         });
-        if (response.status === 401) {
-            localStorage.removeItem('adminToken');
-            adminToken = '';
-            updateAdminButton();
-            alert('Admin token was rejected. Use the Admin button to enter it again.');
-        } else if (response.status === 403) {
+        if (response.status === 403) {
             alert('Admin actions are only available from the tailnet.');
         } else if (!response.ok && response.status !== 404) {
             alert('Could not remove the entry.');
@@ -441,24 +435,18 @@ document.getElementById('copyShows').addEventListener('click', async event => {
     setTimeout(() => { btn.textContent = 'Copy list'; }, 1500);
 });
 
-// Admin button (footer, tailnet only)
+// Admin button (footer, tailnet only): toggles admin mode on/off
 const adminBtn = document.getElementById('adminBtn');
 function updateAdminButton() {
-    adminBtn.textContent = adminToken ? '\ud83d\udd13 Admin: on' : '\ud83d\udd12 Admin';
+    adminBtn.textContent = adminMode ? '\ud83d\udd13 Admin: on' : '\ud83d\udd12 Admin: off';
+    adminBtn.classList.toggle('active', adminMode);
+    adminBtn.setAttribute('aria-pressed', String(adminMode));
 }
 adminBtn.addEventListener('click', () => {
-    if (adminToken) {
-        if (!confirm('Turn admin mode off in this browser?')) return;
-        adminToken = '';
-        try { localStorage.removeItem('adminToken'); } catch (e) { /* ignore */ }
-    } else {
-        const entered = prompt('Admin token:');
-        if (!entered) return;
-        adminToken = entered;
-        try { localStorage.setItem('adminToken', entered); } catch (e) { /* ignore */ }
-    }
+    adminMode = !adminMode;
+    try { localStorage.setItem('adminMode', adminMode ? '1' : '0'); } catch (e) { /* ignore */ }
     updateAdminButton();
-    loadResults();
+    loadResults(); // re-render so the remove buttons appear/disappear
 });
 updateAdminButton();
 

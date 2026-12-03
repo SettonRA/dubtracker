@@ -441,3 +441,9 @@ footer a:hover {
 /* Sonarr + admin buttons are only shown to visitors on the tailnet (see /api/whoami, app.js) */
 .download-btn, #adminBtn { display: none; }
 body.tailnet .download-btn, body.tailnet #adminBtn { display: inline-block; }
+
+#adminBtn.active {
+    background: var(--primary-color);
+    border-color: var(--primary-color);
+    color: #fff;
+}

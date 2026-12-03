@@ -1,6 +1,5 @@
 const express = require('express');
 const path = require('path');
-const crypto = require('crypto');
 const db = require('./db');
 const { isDubRelease, showKey } = require('./parse');
 
@@ -14,10 +13,6 @@ const SUBREDDIT = 'Animedubs';
 const REQUEST_HEADERS = {
   'User-Agent': 'dubtracker/1.0 (+https://dubs.cineclark.studio)'
 };
-
-// Manual removal is gated by a shared token (the site itself is public).
-// If ADMIN_TOKEN is unset, removal is disabled entirely.
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 
 // How far back the one-time archive backfill reaches (0 disables), and how far back
 // the periodic deleted-post check looks.
@@ -255,15 +250,11 @@ app.get('/api/shows', (req, res) => {
   res.json({ shows, showCount: shows.length, releaseCount: shows.reduce((n, s) => n + s.count, 0) });
 });
 
-// Manually remove an entry (requires being on the tailnet AND the admin token)
+// Manually remove an entry. Admin actions are gated by being on the tailnet (the site
+// itself is public). DELETE needs a CORS preflight, so other websites can't trigger it
+// from a tailnet visitor's browser.
 app.delete('/api/releases/:id', (req, res) => {
   if (!isTailnet(req)) return res.status(403).json({ error: 'Admin actions are only available from the tailnet' });
-  if (!ADMIN_TOKEN) return res.status(403).json({ error: 'Removal is disabled' });
-  const given = Buffer.from(req.get('x-admin-token') || '');
-  const expected = Buffer.from(ADMIN_TOKEN);
-  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
-    return res.status(401).json({ error: 'Invalid token' });
-  }
   if (!db.removeRelease(req.params.id)) return res.status(404).json({ error: 'Not found' });
   console.log(`Manually removed ${req.params.id}`);
   res.json({ success: true, remaining: db.totalCount() });

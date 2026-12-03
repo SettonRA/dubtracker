@@ -7,8 +7,6 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
-      # Enables manual removal of entries (set in .env next to this file; unset = disabled)
-      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       # Proxy whose X-Forwarded-For is trusted (Proxy01/NPM); used to detect tailnet visitors
       - TRUST_PROXY=192.168.1.110
       # How far back to backfill history from the archive on startup (0 = off)
