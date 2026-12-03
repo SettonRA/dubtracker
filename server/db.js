@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
-const { PARSER_VERSION, parseTitle, showKey } = require('./parse');
+const { PARSER_VERSION, parseTitle, showKey, byName } = require('./parse');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -28,7 +28,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `);
 
-const packPlatforms = list => (list.length ? `|${list.join('|')}|` : null);
+// Stored sorted, so the same set of platforms always looks the same (display + dedupe).
+const packPlatforms = list => (list.length ? `|${[...list].sort(byName).join('|')}|` : null);
 const unpackPlatforms = packed => (packed ? packed.split('|').filter(Boolean) : []);
 
 // `dup` = 1 hides a repost of an episode we already have (see markDuplicates).
@@ -212,6 +213,16 @@ function reparseIfNeeded() {
     for (const row of rows) {
       const p = parseTitle(row.title);
       update.run(p.show, p.season, p.episode, packPlatforms(p.platforms), row.id);
+    }
+  });
+  // Hand-assigned platforms aren't re-parsed, but they follow renames: the old combined
+  // "Hulu/Disney+" tag (v5 and earlier) becomes Hulu + Disney+; lists are re-sorted.
+  const manual = db.prepare('SELECT id, platform_manual FROM releases WHERE platform_manual IS NOT NULL').all();
+  const fixManual = db.prepare('UPDATE releases SET platform_manual = ?, platform = ? WHERE id = ?');
+  transaction(() => {
+    for (const row of manual) {
+      const list = unpackPlatforms(row.platform_manual).flatMap(name => (name === 'Hulu/Disney+' ? ['Hulu', 'Disney+'] : [name]));
+      fixManual.run(packPlatforms([...new Set(list)]) || '', packPlatforms([...new Set(list)]), row.id);
     }
   });
   setMeta('parser_version', PARSER_VERSION);

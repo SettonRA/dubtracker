@@ -301,7 +301,8 @@ function platformBadges(release) {
     if (!release.platforms || release.platforms.length === 0) {
         return `<span class="platform-badge unknown"${manual}>Unknown</span>`;
     }
-    return release.platforms.map(name => `<span class="platform-badge"${manual}>${escapeHtml(name)}</span>`).join('');
+    const sorted = [...release.platforms].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    return sorted.map(name => `<span class="platform-badge"${manual}>${escapeHtml(name)}</span>`).join('');
 }
 
 // Admin: inline platform editor under the card's meta row

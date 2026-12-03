@@ -4,7 +4,7 @@
 //   "Fool Night - Episodes 1-12 (FULL SEASON) - Dub Available Now on Netflix"
 
 // Bump when parsing rules change; the server re-derives stored rows on startup.
-const PARSER_VERSION = 5;
+const PARSER_VERSION = 6;
 
 function isDubRelease(title) {
   const lc = title.toLowerCase();
@@ -22,13 +22,16 @@ const PLATFORMS = [
   { name: 'HiDive', aliases: ['hidive'] },
   { name: 'Netflix', aliases: ['netflix'] },
   { name: 'Amazon Prime Video', aliases: ['amazon', 'prime', 'primevideo', 'amazonprime'] },
-  { name: 'Hulu/Disney+', aliases: ['hulu', 'disney', 'huludisney'] },
+  { name: 'Hulu', aliases: ['hulu'] },
+  { name: 'Disney+', aliases: ['disney'] },
   { name: 'OceanVeil', aliases: ['oceanveil'] },
   { name: 'YouTube', aliases: ['youtube'] },
   // `exact` words must match letter for letter (too short/common to allow typos: "asian")
   { name: 'Amasian TV', aliases: ['amasiantv'], exact: ['amasian'] }
 ];
-const PLATFORM_NAMES = PLATFORMS.map(p => p.name);
+// Platform names are always listed alphabetically.
+const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+const PLATFORM_NAMES = PLATFORMS.map(p => p.name).sort(byName);
 
 function editDistance(a, b) {
   if (a === b) return 0;
@@ -78,7 +81,7 @@ function parsePlatforms(raw) {
     const pair = i + 1 < words.length ? matchPlatform(words[i] + words[i + 1]) : null;
     if (pair) { add(pair); i++; }
   }
-  return found;
+  return found.sort(byName);
 }
 
 // Key used to group the same show across slightly different post titles.
@@ -109,4 +112,4 @@ function parseTitle(title) {
   return { show, season, episode, platforms };
 }
 
-module.exports = { PARSER_VERSION, PLATFORM_NAMES, isDubRelease, parseTitle, showKey, parsePlatforms };
+module.exports = { PARSER_VERSION, PLATFORM_NAMES, byName, isDubRelease, parseTitle, showKey, parsePlatforms };
