@@ -25,6 +25,24 @@ const BACKFILL_DAYS = Number(process.env.BACKFILL_DAYS ?? 365);
 const DELETE_CHECK_DAYS = Number(process.env.DELETE_CHECK_DAYS ?? 90);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Only Proxy01 (NPM) is trusted to tell us the visitor's address via X-Forwarded-For.
+// Anything else that reaches this port directly (e.g. another LAN host sending a fake
+// header) is judged by its own socket address, so it can't pretend to be on the tailnet.
+app.set('trust proxy', process.env.TRUST_PROXY || '192.168.1.110');
+
+// Tailscale/Headscale tailnet addresses: 100.64.0.0/10 (CGNAT) and fd7a:115c:a1e0::/48.
+// Tailnet visitors reach the site via split DNS (Headscale extra_records -> Proxy01's
+// tailnet IP), so their request arrives with a tailnet source address; public visitors
+// come through Cloudflare and never do.
+function isTailnetIp(ip) {
+  if (!ip) return false;
+  const v4 = ip.replace(/^::ffff:/i, '');
+  const m = v4.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (m) return Number(m[1]) === 100 && Number(m[2]) >= 64 && Number(m[2]) <= 127;
+  return /^fd7a:115c:a1e0:/i.test(ip);
+}
+const isTailnet = req => isTailnetIp(req.ip);
+
 const PAGE_SIZE_DEFAULT = 50;
 const PAGE_SIZE_MAX = 200;
 
@@ -173,6 +191,12 @@ app.use(express.static(path.join(__dirname, '../public'), {
   }
 }));
 
+// Lets the page know whether to show tailnet-only features (Sonarr + admin buttons)
+app.get('/api/whoami', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ tailnet: isTailnet(req) });
+});
+
 // Paged, filtered list of releases (newest first)
 app.get('/api/releases', (req, res) => {
   const filter = parseFilter(req.query);
@@ -231,8 +255,9 @@ app.get('/api/shows', (req, res) => {
   res.json({ shows, showCount: shows.length, releaseCount: shows.reduce((n, s) => n + s.count, 0) });
 });
 
-// Manually remove an entry (requires the admin token)
+// Manually remove an entry (requires being on the tailnet AND the admin token)
 app.delete('/api/releases/:id', (req, res) => {
+  if (!isTailnet(req)) return res.status(403).json({ error: 'Admin actions are only available from the tailnet' });
   if (!ADMIN_TOKEN) return res.status(403).json({ error: 'Removal is disabled' });
   const given = Buffer.from(req.get('x-admin-token') || '');
   const expected = Buffer.from(ADMIN_TOKEN);

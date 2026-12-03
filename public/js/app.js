@@ -3,28 +3,16 @@ const AUTO_REFRESH_INTERVAL = 5 * 60 * 1000;
 
 let autoRefreshTimer = null;
 
-// The Sonarr button only makes sense from the tailnet. A tailnet-only hostname (resolves
-// through Headscale DNS only) is probed from the browser; if it answers, the visitor is on
-// Tailscale and the buttons are revealed (CSS hides .download-btn until body.tailnet).
-// Any tailnet-only host works here; change it if this one is ever retired.
-const TAILNET_PROBE_URL = 'https://prometheus.tech-ra.net/-/healthy';
-
-async function detectTailnet() {
-    try {
-        const cached = sessionStorage.getItem('onTailnet');
-        if (cached !== null) return cached === '1';
-    } catch (e) { /* storage blocked: probe every time */ }
-    let reachable = false;
-    try {
-        // no-cors: we only care that the connection succeeds, not about the response body
-        await fetch(TAILNET_PROBE_URL, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(3000) });
-        reachable = true;
-    } catch (e) { /* DNS failure / unreachable / timeout: not on the tailnet */ }
-    try { sessionStorage.setItem('onTailnet', reachable ? '1' : '0'); } catch (e) { /* ignore */ }
-    return reachable;
-}
-
-detectTailnet().then(onTailnet => document.body.classList.toggle('tailnet', onTailnet));
+// Tailnet-only features (Sonarr buttons, admin mode). The server decides: tailnet visitors
+// reach this site through split DNS (Headscale -> Proxy01's tailnet IP), so their request
+// arrives from a 100.64.0.0/10 address. CSS hides .download-btn / #adminBtn until
+// body.tailnet is set; the server also enforces it for admin actions.
+let onTailnet = false;
+const tailnetReady = fetch('/api/whoami', { cache: 'no-store' })
+    .then(response => response.json())
+    .then(data => { onTailnet = !!data.tailnet; })
+    .catch(() => { onTailnet = false; })
+    .then(() => document.body.classList.toggle('tailnet', onTailnet));
 
 // ---- Filter state (mirrored in the URL so views are linkable) ----
 const state = {
@@ -66,20 +54,11 @@ function filterParams() {
     return p;
 }
 
-// Admin mode: visit /?admin once to enter the token; it's kept in this browser.
-// Without it no remove buttons are shown (the server also enforces the token).
+// Admin mode: the footer Admin button (tailnet only) asks for the token once and keeps it
+// in this browser. Remove buttons only show on the tailnet with a token set; the server
+// requires both again before it deletes anything.
 let adminToken = '';
-try {
-    if (new URLSearchParams(location.search).has('admin')) {
-        const entered = prompt('Admin token (leave blank to turn admin mode off):');
-        if (entered !== null) {
-            if (entered) localStorage.setItem('adminToken', entered);
-            else localStorage.removeItem('adminToken');
-        }
-        history.replaceState(null, '', location.pathname);
-    }
-    adminToken = localStorage.getItem('adminToken') || '';
-} catch (e) { /* storage blocked: admin mode unavailable */ }
+try { adminToken = localStorage.getItem('adminToken') || ''; } catch (e) { /* storage blocked: admin mode unavailable */ }
 
 
 const els = {
@@ -297,7 +276,7 @@ function createReleaseCard(release) {
             <button class="download-btn" data-title="${escapeHtml(release.title)}" title="Add to Sonarr">
                 \u2b07\ufe0f
             </button>
-            ${adminToken ? '<button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
+            ${onTailnet && adminToken ? '<button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
         </div>
     `;
 
@@ -325,7 +304,10 @@ It won't come back on the next refresh.`)) return;
         if (response.status === 401) {
             localStorage.removeItem('adminToken');
             adminToken = '';
-            alert('Admin token was rejected. Visit /?admin to enter it again.');
+            updateAdminButton();
+            alert('Admin token was rejected. Use the Admin button to enter it again.');
+        } else if (response.status === 403) {
+            alert('Admin actions are only available from the tailnet.');
         } else if (!response.ok && response.status !== 404) {
             alert('Could not remove the entry.');
         }
@@ -459,6 +441,27 @@ document.getElementById('copyShows').addEventListener('click', async event => {
     setTimeout(() => { btn.textContent = 'Copy list'; }, 1500);
 });
 
+// Admin button (footer, tailnet only)
+const adminBtn = document.getElementById('adminBtn');
+function updateAdminButton() {
+    adminBtn.textContent = adminToken ? '\ud83d\udd13 Admin: on' : '\ud83d\udd12 Admin';
+}
+adminBtn.addEventListener('click', () => {
+    if (adminToken) {
+        if (!confirm('Turn admin mode off in this browser?')) return;
+        adminToken = '';
+        try { localStorage.removeItem('adminToken'); } catch (e) { /* ignore */ }
+    } else {
+        const entered = prompt('Admin token:');
+        if (!entered) return;
+        adminToken = entered;
+        try { localStorage.setItem('adminToken', entered); } catch (e) { /* ignore */ }
+    }
+    updateAdminButton();
+    loadResults();
+});
+updateAdminButton();
+
 // Manual refresh button
 document.getElementById('refreshBtn').addEventListener('click', async () => {
     const btn = document.getElementById('refreshBtn');
@@ -471,4 +474,4 @@ document.getElementById('refreshBtn').addEventListener('click', async () => {
 
 // Initial load
 loadStateFromUrl();
-loadResults();
+tailnetReady.then(loadResults);
