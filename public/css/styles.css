@@ -437,3 +437,7 @@ footer a:hover {
 .show-items a:hover { color: var(--primary-color); text-decoration: underline; }
 .show-items .ep { min-width: 7ch; font-weight: 600; }
 .show-items .when { color: var(--text-secondary); margin-left: auto; }
+
+/* Sonarr buttons are only shown to visitors on the tailnet (see detectTailnet in app.js) */
+.download-btn { display: none; }
+body.tailnet .download-btn { display: inline-block; }

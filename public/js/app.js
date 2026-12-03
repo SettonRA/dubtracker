@@ -3,6 +3,29 @@ const AUTO_REFRESH_INTERVAL = 5 * 60 * 1000;
 
 let autoRefreshTimer = null;
 
+// The Sonarr button only makes sense from the tailnet. A tailnet-only hostname (resolves
+// through Headscale DNS only) is probed from the browser; if it answers, the visitor is on
+// Tailscale and the buttons are revealed (CSS hides .download-btn until body.tailnet).
+// Any tailnet-only host works here; change it if this one is ever retired.
+const TAILNET_PROBE_URL = 'https://prometheus.tech-ra.net/-/healthy';
+
+async function detectTailnet() {
+    try {
+        const cached = sessionStorage.getItem('onTailnet');
+        if (cached !== null) return cached === '1';
+    } catch (e) { /* storage blocked: probe every time */ }
+    let reachable = false;
+    try {
+        // no-cors: we only care that the connection succeeds, not about the response body
+        await fetch(TAILNET_PROBE_URL, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(3000) });
+        reachable = true;
+    } catch (e) { /* DNS failure / unreachable / timeout: not on the tailnet */ }
+    try { sessionStorage.setItem('onTailnet', reachable ? '1' : '0'); } catch (e) { /* ignore */ }
+    return reachable;
+}
+
+detectTailnet().then(onTailnet => document.body.classList.toggle('tailnet', onTailnet));
+
 // ---- Filter state (mirrored in the URL so views are linkable) ----
 const state = {
     range: 'week',       // week | month | year | all | y2025 (calendar year)
@@ -347,6 +370,30 @@ function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
+}
+
+// Open show in Sonarr
+function openInSonarr(button) {
+    const fullTitle = button.getAttribute('data-title');
+    // Extract just the show title (everything before " - Episode", " - Season", or " - Dub")
+    const title = fullTitle.split(' - ')[0];
+
+    // URL encode the title for the search parameter
+    const encodedTitle = encodeURIComponent(title);
+    const sonarrUrl = `https://anime.cineclark.studio/add/new?term=${encodedTitle}`;
+
+    // Open in new tab
+    window.open(sonarrUrl, '_blank', 'noopener,noreferrer');
+
+    // Visual feedback
+    const originalText = button.textContent;
+    button.textContent = '\u2705';
+    button.style.background = 'var(--success)';
+
+    setTimeout(() => {
+        button.textContent = originalText;
+        button.style.background = '';
+    }, 1500);
 }
 
 // Reset auto-refresh timer (skipped while paging deep or browsing open show lists)
