@@ -3,6 +3,46 @@ const AUTO_REFRESH_INTERVAL = 5 * 60 * 1000;
 
 let autoRefreshTimer = null;
 
+// ---- Filter state (mirrored in the URL so views are linkable) ----
+const state = {
+    range: 'week',       // week | month | year | all | y2025 (calendar year)
+    platforms: new Set(),
+    q: '',
+    view: 'releases',    // releases | shows
+    sort: 'latest',
+    page: 1,
+    hasMore: false
+};
+
+function loadStateFromUrl() {
+    const p = new URLSearchParams(location.search);
+    if (p.get('range')) state.range = p.get('range');
+    if (p.get('platform')) state.platforms = new Set(p.get('platform').split(',').filter(Boolean));
+    state.q = p.get('q') || '';
+    if (p.get('view') === 'shows') state.view = 'shows';
+    if (p.get('sort') === 'name') state.sort = 'name';
+}
+
+function saveStateToUrl() {
+    const p = new URLSearchParams();
+    if (state.range !== 'week') p.set('range', state.range);
+    if (state.platforms.size) p.set('platform', [...state.platforms].join(','));
+    if (state.q) p.set('q', state.q);
+    if (state.view !== 'releases') p.set('view', state.view);
+    if (state.view === 'shows' && state.sort !== 'latest') p.set('sort', state.sort);
+    const qs = p.toString();
+    history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : ''));
+}
+
+function filterParams() {
+    const p = new URLSearchParams();
+    if (/^y\d{4}$/.test(state.range)) p.set('year', state.range.slice(1));
+    else p.set('range', state.range);
+    if (state.platforms.size) p.set('platform', [...state.platforms].join(','));
+    if (state.q) p.set('q', state.q);
+    return p;
+}
+
 // Admin mode: visit /?admin once to enter the token; it's kept in this browser.
 // Without it no remove buttons are shown (the server also enforces the token).
 let adminToken = '';
@@ -18,58 +58,182 @@ try {
     adminToken = localStorage.getItem('adminToken') || '';
 } catch (e) { /* storage blocked: admin mode unavailable */ }
 
-// Fetch and display releases
-async function fetchReleases() {
-    const loadingEl = document.getElementById('loading');
-    const errorEl = document.getElementById('error');
-    const releasesEl = document.getElementById('releases');
-    const noReleasesEl = document.getElementById('noReleases');
 
-    try {
-        loadingEl.style.display = 'block';
-        errorEl.style.display = 'none';
-        releasesEl.innerHTML = '';
-        noReleasesEl.style.display = 'none';
+const els = {
+    loading: document.getElementById('loading'),
+    error: document.getElementById('error'),
+    releases: document.getElementById('releases'),
+    none: document.getElementById('noReleases'),
+    loadMore: document.getElementById('loadMoreBtn'),
+    summary: document.getElementById('resultSummary'),
+    chips: document.getElementById('platformChips'),
+    range: document.getElementById('rangeSelect'),
+    search: document.getElementById('searchInput'),
+    showTools: document.getElementById('showTools'),
+    showSort: document.getElementById('showSort')
+};
 
-        const response = await fetch('/api/releases');
-        if (!response.ok) throw new Error('Failed to fetch');
+// Build the time-range dropdown; calendar years come from how far back the data goes.
+let rangeBuilt = false;
+function buildRangeOptions(oldestMs) {
+    const options = [
+        ['week', 'Last week'], ['month', 'Last month'], ['year', 'Last 12 months'], ['all', 'All time']
+    ];
+    if (oldestMs) {
+        const thisYear = new Date().getUTCFullYear();
+        for (let y = thisYear; y >= new Date(oldestMs).getUTCFullYear(); y--) options.push([`y${y}`, String(y)]);
+    }
+    els.range.innerHTML = '';
+    for (const [value, label] of options) {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = label;
+        els.range.appendChild(opt);
+    }
+    if (!options.some(o => o[0] === state.range)) state.range = 'week';
+    els.range.value = state.range;
+}
 
-        const data = await response.json();
-        loadingEl.style.display = 'none';
-
-        updateLastUpdated(data.lastUpdated);
-
-        if (data.releases.length === 0) {
-            noReleasesEl.style.display = 'block';
-            return;
-        }
-
-        displayReleases(data.releases);
-        
-        // Reset auto-refresh timer
-        resetAutoRefresh();
-    } catch (error) {
-        console.error('Error fetching releases:', error);
-        loadingEl.style.display = 'none';
-        errorEl.style.display = 'block';
+function renderChips(platforms) {
+    els.chips.innerHTML = '';
+    const counts = new Map(platforms.map(p => [p.name, p.count]));
+    // Keep selected platforms visible even if the current range has none
+    for (const name of state.platforms) if (!counts.has(name)) counts.set(name, 0);
+    for (const [name, count] of counts) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'chip' + (state.platforms.has(name) ? ' active' : '');
+        chip.innerHTML = `${escapeHtml(name)}<span class="count">${count}</span>`;
+        chip.addEventListener('click', () => {
+            if (state.platforms.has(name)) state.platforms.delete(name);
+            else state.platforms.add(name);
+            loadResults();
+        });
+        els.chips.appendChild(chip);
     }
 }
 
-// Display releases in the UI
-function displayReleases(releases) {
-    const releasesEl = document.getElementById('releases');
-    
-    releases.forEach(release => {
-        const card = createReleaseCard(release);
-        releasesEl.appendChild(card);
-    });
+async function loadFacets() {
+    // Facets ignore the platform filter so chips stay clickable
+    const p = filterParams();
+    p.delete('platform');
+    const response = await fetch(`/api/facets?${p}`);
+    if (!response.ok) throw new Error('Failed to fetch facets');
+    const facets = await response.json();
+    if (!rangeBuilt) { buildRangeOptions(facets.oldest); rangeBuilt = true; }
+    renderChips(facets.platforms);
 }
 
-// Create a release card element
+function syncControls() {
+    els.search.value = state.q;
+    els.range.value = state.range;
+    els.showSort.value = state.sort;
+    document.getElementById('viewReleases').classList.toggle('active', state.view === 'releases');
+    document.getElementById('viewShows').classList.toggle('active', state.view === 'shows');
+    els.showTools.style.display = state.view === 'shows' ? '' : 'none';
+}
+
+// Load results for the current filters from page 1
+async function loadResults() {
+    state.page = 1;
+    saveStateToUrl();
+    syncControls();
+    els.loading.style.display = 'block';
+    els.error.style.display = 'none';
+    els.none.style.display = 'none';
+    els.loadMore.style.display = 'none';
+    els.releases.innerHTML = '';
+    els.releases.className = state.view === 'shows' ? 'releases-container shows-container' : 'releases-container';
+
+    try {
+        await loadFacets();
+        if (state.view === 'shows') await loadShows();
+        else await loadReleasePage();
+        resetAutoRefresh();
+    } catch (error) {
+        console.error('Error loading results:', error);
+        els.error.style.display = 'block';
+    } finally {
+        els.loading.style.display = 'none';
+    }
+}
+
+async function loadReleasePage() {
+    const p = filterParams();
+    p.set('page', state.page);
+    const response = await fetch(`/api/releases?${p}`);
+    if (!response.ok) throw new Error('Failed to fetch');
+    const data = await response.json();
+
+    updateLastUpdated(data.lastUpdated);
+    els.summary.textContent = `${data.total} release${data.total === 1 ? '' : 's'}`;
+    if (data.total === 0) {
+        els.none.style.display = 'block';
+        return;
+    }
+    data.releases.forEach(r => els.releases.appendChild(createReleaseCard(r)));
+    state.hasMore = data.hasMore;
+    els.loadMore.style.display = data.hasMore ? '' : 'none';
+}
+
+async function loadShows() {
+    const p = filterParams();
+    p.set('sort', state.sort);
+    const response = await fetch(`/api/shows?${p}`);
+    if (!response.ok) throw new Error('Failed to fetch');
+    const data = await response.json();
+
+    updateLastUpdated(new Date().toISOString());
+    els.summary.textContent = `${data.showCount} show${data.showCount === 1 ? '' : 's'} \u00b7 ${data.releaseCount} release${data.releaseCount === 1 ? '' : 's'}`;
+    currentShows = data.shows;
+    if (data.shows.length === 0) {
+        els.none.style.display = 'block';
+        return;
+    }
+    data.shows.forEach(show => els.releases.appendChild(createShowCard(show)));
+}
+
+let currentShows = [];
+
+function episodeLabel(item) {
+    if (!item.episode) return 'Release';
+    const season = item.season ? `S${item.season} ` : '';
+    return `${season}E${item.episode}`;
+}
+
+function createShowCard(show) {
+    const card = document.createElement('details');
+    card.className = 'show-card';
+    const platforms = show.platforms.join(', ');
+    const latest = new Date(show.latest).toLocaleDateString();
+    card.innerHTML = `
+        <summary>
+            <span class="show-name">${escapeHtml(show.name)}</span>
+            <span class="show-info">${show.count} release${show.count === 1 ? '' : 's'}${platforms ? ' \u00b7 ' + escapeHtml(platforms) : ''} \u00b7 latest ${latest}</span>
+            <button class="download-btn" data-title="${escapeHtml(show.name)}" title="Add to Sonarr">\u2b07\ufe0f</button>
+        </summary>
+        <ul class="show-items">
+            ${show.items.map(item => `
+                <li>
+                    <span class="ep">${escapeHtml(episodeLabel(item))}</span>
+                    <a href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.platform || 'Unknown platform')}</a>
+                    <span class="when">${new Date(item.timestamp).toLocaleDateString()}</span>
+                </li>`).join('')}
+        </ul>
+    `;
+    const btn = card.querySelector('.download-btn');
+    btn.addEventListener('click', event => {
+        event.preventDefault(); // don't toggle the <details>
+        openInSonarr(btn);
+    });
+    return card;
+}
+
+// Display a single release card
 function createReleaseCard(release) {
     const publishedDate = new Date(release.published);
     const timeAgo = getTimeAgo(publishedDate);
-    
+
     // Check for special episode types
     const normalizedTitle = release.title.toUpperCase();
     // Match "Episode 1" but not 10-19: word boundary after the 1 ensures "Episode 10" won't match
@@ -78,34 +242,33 @@ function createReleaseCard(release) {
     const isFinale = normalizedTitle.includes('FINALE') || normalizedTitle.includes('FINAL');
     const isFullRelease = normalizedTitle.includes('FULL RELEASE');
     const titleClass = isPremiere ? 'premiere' : (isFinale ? 'finale' : (isFullRelease ? 'full-release' : ''));
-    const cardClass = `release-card ${titleClass}`;
-    
+
     const card = document.createElement('div');
-    card.className = cardClass;
+    card.className = `release-card ${titleClass}`;
 
     card.innerHTML = `
         <div class="release-header">
             <div class="release-title ${titleClass}">
-                <h2><a href="${release.link}" target="_blank" rel="noopener noreferrer">${escapeHtml(release.title)}</a></h2>
+                <h2><a href="${escapeHtml(release.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(release.title)}</a></h2>
             </div>
         </div>
         <div class="release-meta">
             <div class="meta-item">
-                <span>🕒</span>
+                <span>\ud83d\udd52</span>
                 <span>${timeAgo}</span>
             </div>
             <div class="meta-item">
-                <span>📅</span>
+                <span>\ud83d\udcc5</span>
                 <span>${publishedDate.toLocaleDateString()}</span>
             </div>
+            ${release.platform ? `<div class="meta-item"><span class="platform-badge">${escapeHtml(release.platform)}</span></div>` : ''}
             <button class="download-btn" data-title="${escapeHtml(release.title)}" title="Add to Sonarr">
-                ⬇️
+                \u2b07\ufe0f
             </button>
-            ${adminToken ? '<button class="remove-btn" title="Remove this entry">🗑️</button>' : ''}
+            ${adminToken ? '<button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
         </div>
     `;
 
-    // Add click handler for download button
     const downloadBtn = card.querySelector('.download-btn');
     downloadBtn.addEventListener('click', () => openInSonarr(downloadBtn));
 
@@ -137,7 +300,7 @@ It won't come back on the next refresh.`)) return;
     } catch (error) {
         alert('Could not remove the entry.');
     }
-    fetchReleases();
+    loadResults();
 }
 
 // Calculate time ago
@@ -177,52 +340,79 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
-// Open show in Sonarr
-function openInSonarr(button) {
-    const fullTitle = button.getAttribute('data-title');
-    // Extract just the show title (everything before " - Episode", " - Season", or " - Dub")
-    const title = fullTitle.split(' - ')[0];
-    
-    // URL encode the title for the search parameter
-    const encodedTitle = encodeURIComponent(title);
-    const sonarrUrl = `https://anime.cineclark.studio/add/new?term=${encodedTitle}`;
-    
-    // Open in new tab
-    window.open(sonarrUrl, '_blank', 'noopener,noreferrer');
-    
-    // Visual feedback
-    const originalText = button.textContent;
-    button.textContent = '✅';
-    button.style.background = 'var(--success)';
-    
-    setTimeout(() => {
-        button.textContent = originalText;
-        button.style.background = '';
-    }, 1500);
-}
-
-// Reset auto-refresh timer
+// Reset auto-refresh timer (skipped while paging deep or browsing open show lists)
 function resetAutoRefresh() {
-    if (autoRefreshTimer) {
-        clearTimeout(autoRefreshTimer);
-    }
+    if (autoRefreshTimer) clearTimeout(autoRefreshTimer);
     autoRefreshTimer = setTimeout(() => {
-        console.log('Auto-refreshing...');
-        fetchReleases();
+        const busy = state.page > 1 || document.querySelector('.show-card[open]');
+        if (!busy) loadResults();
+        else resetAutoRefresh();
     }, AUTO_REFRESH_INTERVAL);
 }
+
+// ---- Controls ----
+let searchTimer = null;
+els.search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+        state.q = els.search.value.trim();
+        loadResults();
+    }, 300);
+});
+
+els.range.addEventListener('change', () => {
+    state.range = els.range.value;
+    loadResults();
+});
+
+els.showSort.addEventListener('change', () => {
+    state.sort = els.showSort.value;
+    loadResults();
+});
+
+document.getElementById('viewReleases').addEventListener('click', () => {
+    state.view = 'releases';
+    loadResults();
+});
+document.getElementById('viewShows').addEventListener('click', () => {
+    state.view = 'shows';
+    loadResults();
+});
+
+els.loadMore.addEventListener('click', async () => {
+    els.loadMore.disabled = true;
+    state.page++;
+    try {
+        await loadReleasePage();
+    } catch (error) {
+        state.page--;
+        els.error.style.display = 'block';
+    }
+    els.loadMore.disabled = false;
+});
+
+document.getElementById('copyShows').addEventListener('click', async event => {
+    const btn = event.currentTarget;
+    const text = currentShows.map(s => s.name).join('\n');
+    try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = 'Copied!';
+    } catch (error) {
+        btn.textContent = 'Copy failed';
+    }
+    setTimeout(() => { btn.textContent = 'Copy list'; }, 1500);
+});
 
 // Manual refresh button
 document.getElementById('refreshBtn').addEventListener('click', async () => {
     const btn = document.getElementById('refreshBtn');
     btn.disabled = true;
-    btn.textContent = '🔄 Refreshing...';
-    
-    await fetchReleases();
-    
+    btn.textContent = '\ud83d\udd04 Refreshing...';
+    await loadResults();
     btn.disabled = false;
-    btn.textContent = '🔄 Refresh';
+    btn.textContent = '\ud83d\udd04 Refresh';
 });
 
 // Initial load
-fetchReleases();
+loadStateFromUrl();
+loadResults();

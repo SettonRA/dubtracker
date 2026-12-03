@@ -9,8 +9,10 @@ services:
       - PORT=3000
       # Enables manual removal of entries (set in .env next to this file; unset = disabled)
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      # How far back to backfill history from the archive on startup (0 = off)
+      - BACKFILL_DAYS=${BACKFILL_DAYS:-365}
     volumes:
-      # Release list is persisted here (survives restarts / redeploys).
+      # SQLite database (dubtracker.db) lives here (survives restarts / redeploys).
       - ./data:/app/data
     init: true
     restart: unless-stopped

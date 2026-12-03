@@ -8,10 +8,32 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
-    <link rel="stylesheet" href="css/styles.css?v=4">
+    <link rel="stylesheet" href="css/styles.css?v=5">
 </head>
 <body>
     <div class="container">
+        <section class="filters">
+            <div class="filter-row">
+                <input id="searchInput" type="search" placeholder="Search titles..." autocomplete="off">
+                <select id="rangeSelect" aria-label="Time range"></select>
+                <div class="view-toggle" role="group" aria-label="View">
+                    <button id="viewReleases" class="toggle active" type="button">Releases</button>
+                    <button id="viewShows" class="toggle" type="button">Shows</button>
+                </div>
+            </div>
+            <div id="platformChips" class="chips" aria-label="Platforms"></div>
+            <div class="summary-row">
+                <span id="resultSummary" class="result-summary"></span>
+                <span id="showTools" class="show-tools" style="display: none;">
+                    <select id="showSort" aria-label="Sort shows">
+                        <option value="latest">Newest first</option>
+                        <option value="name">A-Z</option>
+                    </select>
+                    <button id="copyShows" class="btn-small" type="button">Copy list</button>
+                </span>
+            </div>
+        </section>
+
         <div id="loading" class="loading">
             <div class="spinner"></div>
             <p>Loading dub releases...</p>
@@ -26,7 +48,11 @@
         </div>
 
         <div id="noReleases" class="no-releases" style="display: none;">
-            <p>No dub releases found yet. Check back soon!</p>
+            <p>No dub releases match these filters.</p>
+        </div>
+
+        <div class="load-more-row">
+            <button id="loadMoreBtn" class="btn" style="display: none;">Load more</button>
         </div>
 
         <div class="footer-actions">
@@ -36,9 +62,9 @@
     </div>
 
     <footer>
-        <p>Monitoring <a href="https://www.reddit.com/r/Animedubs/new/" target="_blank">r/Animedubs</a> • Updates every 10 minutes</p>
+        <p>Monitoring <a href="https://www.reddit.com/r/Animedubs/new/" target="_blank">r/Animedubs</a> • Updates every 15-25 minutes</p>
     </footer>
 
-    <script src="js/app.js?v=3"></script>
+    <script src="js/app.js?v=4"></script>
 </body>
 </html>

@@ -1,7 +1,8 @@
 const express = require('express');
 const path = require('path');
-const fs = require('fs');
 const crypto = require('crypto');
+const db = require('./db');
+const { isDubRelease, showKey } = require('./parse');
 
 const app = express();
 
@@ -14,154 +15,18 @@ const REQUEST_HEADERS = {
   'User-Agent': 'dubtracker/1.0 (+https://dubs.cineclark.studio)'
 };
 
-// Release list. Kept in memory for serving; persisted to a JSON file on the
-// bind-mounted ./data dir so it survives restarts.
-let dubReleases = [];
-
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
-const STORE_FILE = path.join(DATA_DIR, 'releases.json');
-const REMOVED_FILE = path.join(DATA_DIR, 'removed.json');
-
 // Manual removal is gated by a shared token (the site itself is public).
 // If ADMIN_TOKEN is unset, removal is disabled entirely.
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 
-// IDs removed by hand — kept so the next fetch doesn't re-add them.
-let removedIds = new Set();
+// How far back the one-time archive backfill reaches (0 disables), and how far back
+// the periodic deleted-post check looks.
+const BACKFILL_DAYS = Number(process.env.BACKFILL_DAYS ?? 365);
+const DELETE_CHECK_DAYS = Number(process.env.DELETE_CHECK_DAYS ?? 90);
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-function loadRemoved() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(REMOVED_FILE, 'utf8'));
-    if (Array.isArray(parsed)) removedIds = new Set(parsed);
-  } catch (err) {
-    if (err.code !== 'ENOENT') console.error('Could not load removed list:', err.message);
-  }
-}
-
-function saveRemoved() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(REMOVED_FILE, JSON.stringify([...removedIds]), 'utf8');
-  } catch (err) {
-    console.error('Could not save removed list:', err.message);
-  }
-}
-
-function loadReleases() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
-    if (Array.isArray(parsed)) {
-      dubReleases = parsed;
-      console.log(`Loaded ${dubReleases.length} release(s) from ${STORE_FILE}`);
-    }
-  } catch (err) {
-    if (err.code !== 'ENOENT') console.error('Could not load stored releases:', err.message);
-  }
-}
-
-let saveTimer = null;
-function saveReleases() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(STORE_FILE, JSON.stringify(dubReleases), 'utf8');
-    } catch (err) {
-      console.error('Could not save releases:', err.message);
-    }
-  }, 1000);
-}
-
-// Function to check if a post is about a dub release
-function isDubRelease(title, author) {
-  const lc = title.toLowerCase();
-  const hasEpisode = /\bepisodes?\b/.test(lc);
-  const hasAvailable = lc.includes('available');
-  return (hasEpisode && hasAvailable) || lc.includes('full release');
-}
-
-function normalizeRedditId(id) {
-  if (!id) return id;
-  if (/^t3_[a-z0-9]+$/i.test(id)) return id;
-  const urlMatch = id.match(/\/comments\/([a-z0-9]+)\//i);
-  if (urlMatch) return `t3_${urlMatch[1]}`;
-  return id;
-}
-
-function extractPostFullname(release) {
-  // Check if id is already a Reddit fullname (t3_xxxxx)
-  if (release.id && /^t3_[a-z0-9]+$/i.test(release.id)) {
-    return release.id;
-  }
-  // Extract post ID from the link URL
-  const match = release.link && release.link.match(/\/comments\/([a-z0-9]+)\//i);
-  if (match) return `t3_${match[1]}`;
-  return null;
-}
-
-async function checkForDeletedPosts() {
-  if (dubReleases.length === 0) return 0;
-
-  // Only check posts older than 24 hours
-  const cutoff = Date.now() - (24 * 60 * 60 * 1000);
-  const ids = dubReleases
-    .filter(r => r.timestamp < cutoff)
-    .map(r => extractPostFullname(r))
-    .filter(Boolean)
-    .map(fn => fn.replace(/^t3_/, ''));
-  if (ids.length === 0) return 0;
-
-  const deletedFullnames = new Set();
-
-  for (let i = 0; i < ids.length; i += 100) {
-    const batch = ids.slice(i, i + 100);
-    try {
-      const response = await fetch(`${ARCHIVE_API}/posts/ids?ids=${batch.join(',')}`, { headers: REQUEST_HEADERS });
-      if (!response.ok) continue;
-      const { data } = await response.json();
-      for (const post of data || []) {
-        if (post.author === '[deleted]' || post.removed_by_category) {
-          deletedFullnames.add(`t3_${post.id}`);
-        }
-      }
-    } catch (err) {
-      // Skip on network error, will retry next cleanup cycle
-    }
-  }
-
-  if (deletedFullnames.size > 0) {
-    const before = dubReleases.length;
-    dubReleases = dubReleases.filter(release => {
-      const fn = extractPostFullname(release);
-      return !fn || !deletedFullnames.has(fn);
-    });
-    const removed = before - dubReleases.length;
-    console.log(`Removed ${removed} deleted/removed post(s) from the list`);
-    if (removed > 0) saveReleases();
-    return removed;
-  }
-
-  return 0;
-}
-
-function mergeReleases(releases) {
-  const merged = [...releases, ...dubReleases].filter(r => !removedIds.has(r.id));
-  const deduped = [];
-  const seenIds = new Set();
-
-  for (const release of merged) {
-    if (!seenIds.has(release.id)) {
-      seenIds.add(release.id);
-      deduped.push(release);
-    }
-  }
-
-  dubReleases = deduped
-    .sort((a, b) => b.timestamp - a.timestamp)
-    .slice(0, 100);
-
-  saveReleases();
-}
+const PAGE_SIZE_DEFAULT = 50;
+const PAGE_SIZE_MAX = 200;
 
 function mapPostToRelease(post) {
   const ms = post.created_utc * 1000;
@@ -169,11 +34,37 @@ function mapPostToRelease(post) {
     id: `t3_${post.id}`,
     title: post.title,
     link: `https://www.reddit.com${post.permalink}`,
-    published: new Date(ms).toISOString(),
     author: `/u/${post.author || 'Unknown'}`,
     contentSnippet: post.selftext || '',
     timestamp: ms
   };
+}
+
+async function checkForDeletedPosts() {
+  const now = Date.now();
+  // Only check posts older than 24 hours, within the look-back window
+  const rows = db.idsOlderThan(now - DAY_MS, now - DELETE_CHECK_DAYS * DAY_MS);
+  const ids = rows.map(id => (/^t3_/i.test(id) ? id.slice(3) : null)).filter(Boolean);
+  if (ids.length === 0) return 0;
+
+  const deleted = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const batch = ids.slice(i, i + 100);
+    try {
+      const response = await fetch(`${ARCHIVE_API}/posts/ids?ids=${batch.join(',')}`, { headers: REQUEST_HEADERS });
+      if (!response.ok) continue;
+      const { data } = await response.json();
+      for (const post of data || []) {
+        if (post.author === '[deleted]' || post.removed_by_category) deleted.push(`t3_${post.id}`);
+      }
+    } catch (err) {
+      // Skip on network error, will retry next cleanup cycle
+    }
+  }
+
+  const removed = db.deleteReleases(deleted);
+  if (removed > 0) console.log(`Removed ${removed} deleted/removed post(s) from the list`);
+  return removed;
 }
 
 // Fetch recent r/Animedubs posts from the Arctic Shift archive
@@ -186,42 +77,158 @@ async function fetchDubReleases() {
     const body = await response.json();
     if (!Array.isArray(body.data)) throw new Error(body.error || 'Unexpected response');
 
-    const newReleases = body.data
-      .filter(post => isDubRelease(post.title, post.author))
-      .map(mapPostToRelease)
-      .sort((a, b) => b.timestamp - a.timestamp);
-
-    const countBefore = dubReleases.length;
-    mergeReleases(newReleases);
-    const addedCount = dubReleases.length - countBefore;
-    console.log(`Fetched ${body.data.length} post(s), ${newReleases.length} match the dub filter`);
-
-    if (addedCount > 0) {
-      console.log(`Found ${addedCount} new dub release(s)`);
-    }
-
-    return newReleases;
+    const matches = body.data.filter(post => isDubRelease(post.title)).map(mapPostToRelease);
+    const added = db.upsertReleases(matches);
+    console.log(`Fetched ${body.data.length} post(s), ${matches.length} match the dub filter`);
+    if (added > 0) console.log(`Found ${added} new dub release(s)`);
+    return matches;
   } catch (error) {
     console.error('Error fetching posts:', error.message);
     return [];
   }
 }
 
-// Serve static files from public directory with cache control
+// One-time-ish backfill: page backwards through the archive until BACKFILL_DAYS ago.
+// Progress is stored in the DB, so it resumes after a restart and extends if
+// BACKFILL_DAYS is raised later.
+let backfillRunning = false;
+async function backfillHistory() {
+  if (backfillRunning || BACKFILL_DAYS <= 0) return;
+  const target = Date.now() - BACKFILL_DAYS * DAY_MS;
+  let floor = Number(db.getMeta('backfill_floor')) || Date.now();
+  if (floor <= target) return;
+
+  backfillRunning = true;
+  console.log(`Backfilling history back to ${new Date(target).toISOString().slice(0, 10)}...`);
+  let failures = 0;
+  try {
+    while (floor > target && failures < 6) {
+      const url = `${ARCHIVE_API}/posts/search?subreddit=${SUBREDDIT}&limit=100&sort=desc&before=${encodeURIComponent(new Date(floor).toISOString())}`;
+      try {
+        const response = await fetch(url, { headers: REQUEST_HEADERS });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok || !Array.isArray(body.data)) {
+          throw new Error(`${response.status} ${body.error || 'Unexpected response'}`);
+        }
+        failures = 0;
+        if (body.data.length === 0) { floor = 0; db.setMeta('backfill_floor', floor); break; }
+
+        db.upsertReleases(body.data.filter(post => isDubRelease(post.title)).map(mapPostToRelease));
+        const oldest = Math.min(...body.data.map(p => p.created_utc)) * 1000;
+        // Guard against a page that doesn't move the cursor
+        floor = oldest < floor ? oldest : floor - 1000;
+        db.setMeta('backfill_floor', floor);
+      } catch (err) {
+        failures++;
+        console.error(`Backfill error (${failures}/6):`, err.message);
+        await new Promise(resolve => setTimeout(resolve, 10000 * failures));
+        continue;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    console.log(`Backfill ${floor <= target ? 'complete' : 'paused'}; ${db.totalCount()} release(s) stored`);
+  } finally {
+    backfillRunning = false;
+  }
+}
+
+// ---- Filters -------------------------------------------------------------
+
+// Query params -> { from, to, platforms[], q }. `to` is exclusive (ms epoch).
+//   range=week|month|year|all (default week)  — rolling windows ending now
+//   year=2025                                 — that calendar year (UTC), wins over range
+//   platform=Crunchyroll,HiDive               — comma separated
+//   q=text                                    — title substring
+function parseFilter(query) {
+  const now = Date.now();
+  let from = null;
+  let to = null;
+  const year = /^\d{4}$/.test(query.year || '') ? Number(query.year) : null;
+  if (year) {
+    from = Date.UTC(year, 0, 1);
+    to = Date.UTC(year + 1, 0, 1);
+  } else {
+    const days = { week: 7, month: 30, year: 365 }[query.range || 'week'];
+    if (query.range !== 'all') from = now - (days || 7) * DAY_MS;
+  }
+  const platforms = String(query.platform || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(s => (s === 'Unknown' ? null : s));
+  return {
+    from,
+    to,
+    platforms: platforms.filter(Boolean),
+    includeUnknown: platforms.includes(null),
+    q: String(query.q || '').trim().slice(0, 100)
+  };
+}
+
 app.use(express.static(path.join(__dirname, '../public'), {
-  setHeaders: (res, path) => {
+  setHeaders: res => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
   }
 }));
 
-// API endpoint to get dub releases
+// Paged, filtered list of releases (newest first)
 app.get('/api/releases', (req, res) => {
+  const filter = parseFilter(req.query);
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || PAGE_SIZE_DEFAULT, 1), PAGE_SIZE_MAX);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const { total, releases } = db.queryReleases(filter, limit, (page - 1) * limit);
   res.json({
-    releases: dubReleases,
+    releases,
+    total,
+    page,
+    pageSize: limit,
+    hasMore: page * limit < total,
     lastUpdated: new Date().toISOString()
   });
+});
+
+// Platform counts + data span, for building the filter UI
+app.get('/api/facets', (req, res) => {
+  res.json(db.queryFacets(parseFilter(req.query)));
+});
+
+// Releases grouped by show within the filter — "what had new episodes in this period?"
+app.get('/api/shows', (req, res) => {
+  const rows = db.queryAll(parseFilter(req.query));
+  const groups = new Map();
+  for (const r of rows) {
+    const key = showKey(r.show || r.title);
+    let g = groups.get(key);
+    if (!g) {
+      g = { name: r.show || r.title, platforms: new Set(), items: [], seen: new Set(), latest: r.timestamp, first: r.timestamp };
+      groups.set(key, g);
+    }
+    // Cross-posts of the same episode on the same platform count once
+    const dedupKey = `${r.season}|${r.episode}|${r.platform}`;
+    if (r.episode && g.seen.has(dedupKey)) continue;
+    g.seen.add(dedupKey);
+    r.platforms.forEach(name => g.platforms.add(name));
+    g.items.push({
+      id: r.id, link: r.link, title: r.title, season: r.season, episode: r.episode,
+      platform: r.platform, platforms: r.platforms, timestamp: r.timestamp, published: r.published
+    });
+    g.latest = Math.max(g.latest, r.timestamp);
+    g.first = Math.min(g.first, r.timestamp);
+  }
+  let shows = [...groups.values()].map(g => ({
+    name: g.name,
+    platforms: [...g.platforms].sort(),
+    count: g.items.length,
+    latest: g.latest,
+    first: g.first,
+    items: g.items // already newest first
+  }));
+  shows.sort(req.query.sort === 'name'
+    ? (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    : (a, b) => b.latest - a.latest);
+  res.json({ shows, showCount: shows.length, releaseCount: shows.reduce((n, s) => n + s.count, 0) });
 });
 
 // Manually remove an entry (requires the admin token)
@@ -232,37 +239,29 @@ app.delete('/api/releases/:id', (req, res) => {
   if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
     return res.status(401).json({ error: 'Invalid token' });
   }
-  const id = req.params.id;
-  const before = dubReleases.length;
-  dubReleases = dubReleases.filter(r => r.id !== id);
-  if (dubReleases.length === before) return res.status(404).json({ error: 'Not found' });
-  removedIds.add(id);
-  saveRemoved();
-  saveReleases();
-  console.log(`Manually removed ${id}`);
-  res.json({ success: true, remaining: dubReleases.length });
+  if (!db.removeRelease(req.params.id)) return res.status(404).json({ error: 'Not found' });
+  console.log(`Manually removed ${req.params.id}`);
+  res.json({ success: true, remaining: db.totalCount() });
 });
 
 // API endpoint to manually trigger refresh
 app.get('/api/refresh', async (req, res) => {
   await fetchDubReleases();
-  res.json({ success: true, count: dubReleases.length });
+  res.json({ success: true, count: db.totalCount() });
 });
 
 // API endpoint to manually check for and remove deleted posts
 app.get('/api/cleanup', async (req, res) => {
   const removed = await checkForDeletedPosts();
-  res.json({ success: true, removed, remaining: dubReleases.length });
+  res.json({ success: true, removed, remaining: db.totalCount() });
 });
 
-// Load the persisted list, then top it up from the archive — retrying a few times so a
-// transient network/DNS hiccup on boot doesn't leave the list stale.
+// Top the list up from the archive — retrying a few times so a transient
+// network/DNS hiccup on boot doesn't leave it stale.
 async function bootstrapReleases() {
-  loadRemoved();
-  loadReleases();
   for (let attempt = 1; attempt <= 5; attempt++) {
     const items = await fetchDubReleases();
-    if (items.length > 0 || dubReleases.length > 0) return;
+    if (items.length > 0 || db.totalCount() > 0) return;
     console.log(`Startup fetch empty (attempt ${attempt}/5) — retrying in 30s`);
     await new Promise(resolve => setTimeout(resolve, 30000));
   }
@@ -289,12 +288,13 @@ function scheduleCleanup() {
   }, 2 * 60 * 60 * 1000);
 }
 
+console.log(`Database ready: ${db.totalCount()} release(s)`);
 bootstrapReleases().then(() => {
   scheduleRandomFetch();
   scheduleCleanup();
+  backfillHistory();
 });
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Anime Dub Tracker running on http://0.0.0.0:${PORT}`);
-  console.log(`Checking r/Animedubs every 20-40 minutes for new dub releases`);
 });

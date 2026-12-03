@@ -1,0 +1,224 @@
+const fs = require('fs');
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
+const { PARSER_VERSION, parseTitle } = require('./parse');
+
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const db = new DatabaseSync(path.join(DATA_DIR, 'dubtracker.db'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  CREATE TABLE IF NOT EXISTS releases (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    link TEXT,
+    author TEXT,
+    snippet TEXT,
+    timestamp INTEGER NOT NULL,
+    show TEXT,
+    season INTEGER,
+    episode TEXT,
+    platform TEXT -- '|Crunchyroll|Netflix|' (delimited so each platform can be matched)
+  );
+  CREATE INDEX IF NOT EXISTS idx_releases_ts ON releases(timestamp DESC);
+  CREATE INDEX IF NOT EXISTS idx_releases_platform ON releases(platform);
+  CREATE TABLE IF NOT EXISTS removed_ids (id TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+`);
+
+const packPlatforms = list => (list.length ? `|${list.join('|')}|` : null);
+const unpackPlatforms = packed => (packed ? packed.split('|').filter(Boolean) : []);
+
+function transaction(fn) {
+  db.exec('BEGIN');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+const stmts = {
+  upsert: db.prepare(`
+    INSERT INTO releases (id, title, link, author, snippet, timestamp, show, season, episode, platform)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      title = excluded.title, link = excluded.link, author = excluded.author,
+      snippet = excluded.snippet, show = excluded.show, season = excluded.season,
+      episode = excluded.episode, platform = excluded.platform
+  `),
+  isRemoved: db.prepare('SELECT 1 FROM removed_ids WHERE id = ?'),
+  addRemoved: db.prepare('INSERT OR IGNORE INTO removed_ids (id) VALUES (?)'),
+  deleteRelease: db.prepare('DELETE FROM releases WHERE id = ?'),
+  getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
+  setMeta: db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+  count: db.prepare('SELECT COUNT(*) AS n FROM releases')
+};
+
+function getMeta(key) {
+  const row = stmts.getMeta.get(key);
+  return row ? row.value : null;
+}
+
+function setMeta(key, value) {
+  stmts.setMeta.run(key, String(value));
+}
+
+// Insert/update releases (skipping manually removed ones). Returns how many were new.
+function upsertReleases(releases) {
+  return transaction(() => {
+    const before = stmts.count.get().n;
+    for (const r of releases) {
+      if (stmts.isRemoved.get(r.id)) continue;
+      const p = parseTitle(r.title);
+      stmts.upsert.run(
+        r.id, r.title, r.link || null, r.author || null, r.contentSnippet || '',
+        r.timestamp, p.show, p.season, p.episode, packPlatforms(p.platforms)
+      );
+    }
+    return stmts.count.get().n - before;
+  });
+}
+
+function removeRelease(id) {
+  return transaction(() => {
+    const res = stmts.deleteRelease.run(id);
+    if (res.changes > 0) stmts.addRemoved.run(id);
+    return res.changes > 0;
+  });
+}
+
+function deleteReleases(ids) {
+  if (!ids.length) return 0;
+  return transaction(() => {
+    let n = 0;
+    for (const id of ids) n += Number(stmts.deleteRelease.run(id).changes);
+    return n;
+  });
+}
+
+// One-time import of the old JSON files into the database.
+function migrateFromJson() {
+  if (getMeta('json_migrated')) return;
+  const readJson = file => {
+    try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')); }
+    catch (err) {
+      if (err.code !== 'ENOENT') console.error(`Could not read ${file}:`, err.message);
+      return null;
+    }
+  };
+  const removed = readJson('removed.json');
+  if (Array.isArray(removed)) {
+    transaction(() => removed.forEach(id => stmts.addRemoved.run(id)));
+  }
+  const releases = readJson('releases.json');
+  if (Array.isArray(releases)) {
+    const added = upsertReleases(releases);
+    console.log(`Migrated ${added} release(s) and ${removed ? removed.length : 0} removal(s) from JSON`);
+  }
+  setMeta('json_migrated', new Date().toISOString());
+}
+
+// Re-derive show/season/episode/platform for every row when the parser changes.
+function reparseIfNeeded() {
+  if (getMeta('parser_version') === String(PARSER_VERSION)) return;
+  const rows = db.prepare('SELECT id, title FROM releases').all();
+  const update = db.prepare('UPDATE releases SET show = ?, season = ?, episode = ?, platform = ? WHERE id = ?');
+  transaction(() => {
+    for (const row of rows) {
+      const p = parseTitle(row.title);
+      update.run(p.show, p.season, p.episode, packPlatforms(p.platforms), row.id);
+    }
+  });
+  setMeta('parser_version', PARSER_VERSION);
+  console.log(`Re-parsed ${rows.length} release(s) (parser v${PARSER_VERSION})`);
+}
+
+function rowToRelease(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    link: row.link,
+    published: new Date(row.timestamp).toISOString(),
+    author: row.author,
+    contentSnippet: row.snippet,
+    timestamp: row.timestamp,
+    show: row.show,
+    season: row.season,
+    episode: row.episode,
+    platform: unpackPlatforms(row.platform).join(', ') || null,
+    platforms: unpackPlatforms(row.platform)
+  };
+}
+
+// Build a WHERE clause from the filter object: { from, to, platforms[], q }.
+// `to` is exclusive.
+function buildWhere({ from, to, platforms, includeUnknown, q }, { skipPlatform = false } = {}) {
+  const where = [];
+  const params = [];
+  if (from != null) { where.push('timestamp >= ?'); params.push(from); }
+  if (to != null) { where.push('timestamp < ?'); params.push(to); }
+  if (!skipPlatform && ((platforms && platforms.length) || includeUnknown)) {
+    const parts = platforms.map(() => "platform LIKE ? ESCAPE '\\'");
+    params.push(...platforms.map(name => `%|${name.replace(/[\\%_]/g, '\\$&')}|%`));
+    if (includeUnknown) parts.push('platform IS NULL');
+    where.push(`(${parts.join(' OR ')})`);
+  }
+  if (q) {
+    where.push("title LIKE ? ESCAPE '\\'");
+    params.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`);
+  }
+  return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
+}
+
+function queryReleases(filter, limit, offset) {
+  const { sql, params } = buildWhere(filter);
+  const total = db.prepare(`SELECT COUNT(*) AS n FROM releases ${sql}`).get(...params).n;
+  const rows = db
+    .prepare(`SELECT * FROM releases ${sql} ORDER BY timestamp DESC LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset);
+  return { total, releases: rows.map(rowToRelease) };
+}
+
+function queryAll(filter) {
+  const { sql, params } = buildWhere(filter);
+  return db.prepare(`SELECT * FROM releases ${sql} ORDER BY timestamp DESC`).all(...params).map(rowToRelease);
+}
+
+// Platform counts for the date range + search (ignoring the platform filter itself).
+function queryFacets(filter) {
+  const { sql, params } = buildWhere(filter, { skipPlatform: true });
+  const counts = new Map();
+  for (const row of db.prepare(`SELECT platform FROM releases ${sql}`).all(...params)) {
+    const list = unpackPlatforms(row.platform);
+    for (const name of list.length ? list : ['Unknown']) counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const platforms = [...counts].map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const span = db.prepare('SELECT MIN(timestamp) AS oldest, MAX(timestamp) AS newest, COUNT(*) AS total FROM releases').get();
+  return { platforms, oldest: span.oldest, newest: span.newest, total: Number(span.total) };
+}
+
+function idsOlderThan(cutoffMs, floorMs) {
+  return db
+    .prepare('SELECT id FROM releases WHERE timestamp < ? AND timestamp >= ?')
+    .all(cutoffMs, floorMs)
+    .map(r => r.id);
+}
+
+function totalCount() {
+  return Number(stmts.count.get().n);
+}
+
+migrateFromJson();
+reparseIfNeeded();
+
+module.exports = {
+  getMeta, setMeta, upsertReleases, removeRelease, deleteReleases,
+  queryReleases, queryAll, queryFacets, idsOlderThan, totalCount
+};
