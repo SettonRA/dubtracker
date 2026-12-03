@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
-const { PARSER_VERSION, parseTitle, showKey, byName } = require('./parse');
+const { PARSER_VERSION, LIBRARY_PLATFORM, parseTitle, showKey, byName } = require('./parse');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -43,6 +43,16 @@ if (!hasColumn('platform_manual')) {
   db.exec('ALTER TABLE releases ADD COLUMN platform_manual TEXT');
 }
 
+// Releases of shows that are in the Sonarr library also get the "CineClark" platform.
+// The matcher (show name -> boolean) is installed by applyLibrary() after each Sonarr sync.
+let libraryMatcher = null;
+// While no matcher exists yet (Sonarr unreachable since startup), a row that already has
+// the tag keeps it instead of losing it when the row is re-saved.
+const withLibrary = (platforms, show, existingPacked = null) => {
+  const tagged = libraryMatcher ? libraryMatcher(show) : unpackPlatforms(existingPacked).includes(LIBRARY_PLATFORM);
+  return tagged ? [...platforms, LIBRARY_PLATFORM] : platforms;
+};
+
 function transaction(fn) {
   db.exec('BEGIN');
   try {
@@ -66,6 +76,7 @@ const stmts = {
       platform = CASE WHEN releases.platform_manual IS NULL THEN excluded.platform ELSE releases.platform END
   `),
   isRemoved: db.prepare('SELECT 1 FROM removed_ids WHERE id = ?'),
+  existingPlatform: db.prepare('SELECT platform FROM releases WHERE id = ?'),
   addRemoved: db.prepare('INSERT OR IGNORE INTO removed_ids (id) VALUES (?)'),
   deleteRelease: db.prepare('DELETE FROM releases WHERE id = ?'),
   getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
@@ -135,9 +146,10 @@ function upsertReleases(releases) {
     for (const r of releases) {
       if (stmts.isRemoved.get(r.id)) continue;
       const p = parseTitle(r.title);
+      const existing = stmts.existingPlatform.get(r.id);
       stmts.upsert.run(
         r.id, r.title, r.link || null, r.author || null, r.contentSnippet || '',
-        r.timestamp, p.show, p.season, p.episode, packPlatforms(p.platforms)
+        r.timestamp, p.show, p.season, p.episode, packPlatforms(withLibrary(p.platforms, p.show, existing && existing.platform))
       );
     }
     markDuplicates();
@@ -153,13 +165,32 @@ function setPlatforms(id, list) {
     if (!row) return null;
     if (list === null) {
       db.prepare('UPDATE releases SET platform_manual = NULL, platform = ? WHERE id = ?')
-        .run(packPlatforms(parseTitle(row.title).platforms), id);
+        .run(packPlatforms(withLibrary(parseTitle(row.title).platforms, parseTitle(row.title).show)), id);
     } else {
       db.prepare('UPDATE releases SET platform_manual = ?, platform = ? WHERE id = ?')
         .run(packPlatforms(list) || '', packPlatforms(list), id);
     }
     markDuplicates();
     return rowToRelease(db.prepare('SELECT * FROM releases WHERE id = ?').get(id));
+  });
+}
+
+// Install a new library matcher and re-tag every release that isn't hand-assigned.
+// Returns how many releases changed.
+function applyLibrary(matcher) {
+  libraryMatcher = matcher;
+  return transaction(() => {
+    const rows = db.prepare('SELECT id, show, platform FROM releases WHERE platform_manual IS NULL').all();
+    const update = db.prepare('UPDATE releases SET platform = ? WHERE id = ?');
+    let changed = 0;
+    for (const row of rows) {
+      const list = unpackPlatforms(row.platform).filter(name => name !== LIBRARY_PLATFORM);
+      if (matcher(row.show || '')) list.push(LIBRARY_PLATFORM);
+      const packed = packPlatforms(list);
+      if (packed !== row.platform) { update.run(packed, row.id); changed++; }
+    }
+    if (changed) markDuplicates();
+    return changed;
   });
 }
 
@@ -207,12 +238,12 @@ function migrateFromJson() {
 // Re-derive show/season/episode/platform for every row when the parser changes.
 function reparseIfNeeded() {
   if (getMeta('parser_version') === String(PARSER_VERSION)) return;
-  const rows = db.prepare('SELECT id, title FROM releases').all();
+  const rows = db.prepare('SELECT id, title, platform FROM releases').all();
   const update = db.prepare('UPDATE releases SET show = ?, season = ?, episode = ?, platform = CASE WHEN platform_manual IS NULL THEN ? ELSE platform END WHERE id = ?');
   transaction(() => {
     for (const row of rows) {
       const p = parseTitle(row.title);
-      update.run(p.show, p.season, p.episode, packPlatforms(p.platforms), row.id);
+      update.run(p.show, p.season, p.episode, packPlatforms(withLibrary(p.platforms, p.show, row.platform)), row.id);
     }
   });
   // Hand-assigned platforms aren't re-parsed, but they follow renames: the old combined
@@ -311,6 +342,6 @@ reparseIfNeeded();
 transaction(markDuplicates);
 
 module.exports = {
-  getMeta, setMeta, upsertReleases, removeRelease, deleteReleases, setPlatforms,
+  getMeta, setMeta, upsertReleases, removeRelease, deleteReleases, setPlatforms, applyLibrary,
   queryReleases, queryAll, queryFacets, idsOlderThan, totalCount
 };

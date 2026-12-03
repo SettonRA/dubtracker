@@ -27,8 +27,12 @@ const PLATFORMS = [
   { name: 'OceanVeil', aliases: ['oceanveil'] },
   { name: 'YouTube', aliases: ['youtube'] },
   // `exact` words must match letter for letter (too short/common to allow typos: "asian")
-  { name: 'Amasian TV', aliases: ['amasiantv'], exact: ['amasian'] }
+  { name: 'Amasian TV', aliases: ['amasiantv'], exact: ['amasian'] },
+  // Not a streaming service: added automatically to releases of shows that are in our
+  // Sonarr library (see sonarr.js), so it has nothing to match in a post title.
+  { name: 'CineClark', aliases: [] }
 ];
+const LIBRARY_PLATFORM = 'CineClark';
 // Platform names are always listed alphabetically.
 const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 const PLATFORM_NAMES = PLATFORMS.map(p => p.name).sort(byName);
@@ -112,4 +116,4 @@ function parseTitle(title) {
   return { show, season, episode, platforms };
 }
 
-module.exports = { PARSER_VERSION, PLATFORM_NAMES, byName, isDubRelease, parseTitle, showKey, parsePlatforms };
+module.exports = { PARSER_VERSION, PLATFORM_NAMES, LIBRARY_PLATFORM, byName, isDubRelease, parseTitle, showKey, parsePlatforms };

@@ -8,7 +8,7 @@ Served at **https://dubs.cineclark.studio**.
 
 1. Stores every release in a SQLite database, `./data/dubtracker.db` (Node's built-in
    `node:sqlite`, no extra dependency). Nothing is trimmed: history grows over time.
-2. Polls the r/Animedubs **Arctic Shift archive** (Reddit blocks server-side RSS) every 15-25 min,
+2. Polls the r/Animedubs **Arctic Shift archive** (Reddit blocks server-side RSS) every 15 min (`FETCH_INTERVAL_MINUTES`; a failed fetch is retried 3 times, 2 min apart),
    keeps posts that look like dub releases, and parses show / season / episode / platform out of
    the title (`server/parse.js`).
 3. On startup, backfills older history from the archive (`BACKFILL_DAYS`, default 365) in the

@@ -236,7 +236,8 @@ function createShowCard(show) {
 
 // Drop the trailing "- Dub Now Available On <platform>" text; the platform badge covers it.
 function displayTitle(release) {
-    if (!release.platform) return release.title;
+    // Only trim when a real streaming platform was found ("CineClark" is added automatically)
+    if (!release.platforms.some(name => name !== 'CineClark')) return release.title;
     const trimmed = release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim();
     return trimmed || release.title;
 }

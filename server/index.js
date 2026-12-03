@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const db = require('./db');
+const sonarr = require('./sonarr');
 const { isDubRelease, showKey, PLATFORM_NAMES } = require('./parse');
 
 const app = express();
@@ -37,6 +38,12 @@ function isTailnetIp(ip) {
   return /^fd7a:115c:a1e0:/i.test(ip);
 }
 const isTailnet = req => isTailnetIp(req.ip);
+
+// Polling: a fixed interval, and after a failed fetch (the archive sometimes answers
+// "422 Timeout. Maybe slow down a bit") a few quick retries instead of waiting a full interval.
+const FETCH_INTERVAL_MINUTES = Number(process.env.FETCH_INTERVAL_MINUTES ?? 15);
+const RETRY_DELAY_SECONDS = Number(process.env.RETRY_DELAY_SECONDS ?? 120);
+const MAX_RETRIES = 3;
 
 const PAGE_SIZE_DEFAULT = 50;
 const PAGE_SIZE_MAX = 200;
@@ -80,7 +87,8 @@ async function checkForDeletedPosts() {
   return removed;
 }
 
-// Fetch recent r/Animedubs posts from the Arctic Shift archive
+// Fetch recent r/Animedubs posts from the Arctic Shift archive.
+// Returns the matching posts, or null if the fetch failed.
 async function fetchDubReleases() {
   try {
     console.log('Fetching recent posts from Arctic Shift...');
@@ -97,7 +105,7 @@ async function fetchDubReleases() {
     return matches;
   } catch (error) {
     console.error('Error fetching posts:', error.message);
-    return [];
+    return null;
   }
 }
 
@@ -286,27 +294,43 @@ app.get('/api/cleanup', async (req, res) => {
   res.json({ success: true, removed, remaining: db.totalCount() });
 });
 
-// Top the list up from the archive — retrying a few times so a transient
-// network/DNS hiccup on boot doesn't leave it stale.
-async function bootstrapReleases() {
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    const items = await fetchDubReleases();
-    if (items.length > 0 || db.totalCount() > 0) return;
-    console.log(`Startup fetch empty (attempt ${attempt}/5) — retrying in 30s`);
-    await new Promise(resolve => setTimeout(resolve, 30000));
+// Tag releases of shows that are in the Sonarr library with "CineClark". A failed sync
+// keeps the tags from the last good one.
+async function syncLibrary() {
+  if (!sonarr.enabled) return;
+  try {
+    const { matcher, seriesCount } = await sonarr.fetchLibraryMatcher();
+    const changed = db.applyLibrary(matcher);
+    if (changed > 0) console.log(`Sonarr sync: ${seriesCount} series, ${changed} release(s) re-tagged`);
+  } catch (error) {
+    console.error('Sonarr sync failed:', error.message);
   }
 }
 
-// Schedule to check every 15-25 minutes
-function scheduleRandomFetch() {
-  const min = 15, max = 25; // minutes
-  const interval = Math.floor(Math.random() * (max - min + 1)) + min;
-  console.log(`Next fetch in ${interval} minutes.`);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// One scheduled/startup fetch, retried quickly on failure.
+async function fetchWithRetry() {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (await fetchDubReleases() !== null) return true;
+    if (attempt < MAX_RETRIES) {
+      console.log(`Fetch failed - retrying in ${RETRY_DELAY_SECONDS}s (${attempt + 1}/${MAX_RETRIES})`);
+      await sleep(RETRY_DELAY_SECONDS * 1000);
+    }
+  }
+  console.log(`Fetch still failing - next scheduled attempt in ${FETCH_INTERVAL_MINUTES} min`);
+  return false;
+}
+
+// Fixed interval between fetches (measured from the end of the previous one)
+function scheduleFetch() {
+  console.log(`Next fetch in ${FETCH_INTERVAL_MINUTES} minutes.`);
   setTimeout(async () => {
     console.log('Running scheduled fetch...');
-    await fetchDubReleases();
-    scheduleRandomFetch();
-  }, interval * 60 * 1000);
+    await syncLibrary(); // first, so new posts are tagged as they come in
+    await fetchWithRetry();
+    scheduleFetch();
+  }, FETCH_INTERVAL_MINUTES * 60 * 1000);
 }
 
 // Separate cleanup schedule — every 2 hours, using individual post checks
@@ -319,8 +343,8 @@ function scheduleCleanup() {
 }
 
 console.log(`Database ready: ${db.totalCount()} release(s)`);
-bootstrapReleases().then(() => {
-  scheduleRandomFetch();
+syncLibrary().then(fetchWithRetry).then(() => {
+  scheduleFetch();
   scheduleCleanup();
   backfillHistory();
 });
