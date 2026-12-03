@@ -229,18 +229,27 @@ function createShowCard(show) {
     return card;
 }
 
+// Drop the trailing "- Dub Now Available On <platform>" text; the platform badge covers it.
+function displayTitle(release) {
+    if (!release.platform) return release.title;
+    const trimmed = release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim();
+    return trimmed || release.title;
+}
+
 // Display a single release card
 function createReleaseCard(release) {
     const publishedDate = new Date(release.published);
     const timeAgo = getTimeAgo(publishedDate);
 
-    // Check for special episode types
-    const normalizedTitle = release.title.toUpperCase();
+    // Check for special episode types. Look only at the part after the show name so a
+    // show called "Final Fantasy ..." or an episode title with "Final" in it isn't flagged.
+    const rest = (release.show && release.title.startsWith(release.show)
+        ? release.title.slice(release.show.length) : release.title).toUpperCase();
     // Match "Episode 1" but not 10-19: word boundary after the 1 ensures "Episode 10" won't match
-    const isEpisodeOne = /\bEPISODE\s+1\b/.test(normalizedTitle);
-    const isPremiere = normalizedTitle.includes('PREMIERE') || isEpisodeOne;
-    const isFinale = normalizedTitle.includes('FINALE') || normalizedTitle.includes('FINAL');
-    const isFullRelease = normalizedTitle.includes('FULL RELEASE');
+    const isEpisodeOne = /\bEPISODE\s+1\b/.test(rest);
+    const isPremiere = /\bPREMIERE\b/.test(rest) || isEpisodeOne;
+    const isFinale = /\bFINALE\b|[(\[]\s*FINAL\s*[)\]]|\bFINAL EPISODE\b/.test(rest);
+    const isFullRelease = rest.includes('FULL RELEASE');
     const titleClass = isPremiere ? 'premiere' : (isFinale ? 'finale' : (isFullRelease ? 'full-release' : ''));
 
     const card = document.createElement('div');
@@ -249,7 +258,7 @@ function createReleaseCard(release) {
     card.innerHTML = `
         <div class="release-header">
             <div class="release-title ${titleClass}">
-                <h2><a href="${escapeHtml(release.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(release.title)}</a></h2>
+                <h2><a href="${escapeHtml(release.link)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(release.title)}">${escapeHtml(displayTitle(release))}</a></h2>
             </div>
         </div>
         <div class="release-meta">

@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
-const { PARSER_VERSION, parseTitle } = require('./parse');
+const { PARSER_VERSION, parseTitle, showKey } = require('./parse');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -30,6 +30,11 @@ db.exec(`
 
 const packPlatforms = list => (list.length ? `|${list.join('|')}|` : null);
 const unpackPlatforms = packed => (packed ? packed.split('|').filter(Boolean) : []);
+
+// `dup` = 1 hides a repost of an episode we already have (see markDuplicates).
+if (!db.prepare('PRAGMA table_info(releases)').all().some(c => c.name === 'dup')) {
+  db.exec('ALTER TABLE releases ADD COLUMN dup INTEGER NOT NULL DEFAULT 0');
+}
 
 function transaction(fn) {
   db.exec('BEGIN');
@@ -69,6 +74,52 @@ function setMeta(key, value) {
   stmts.setMeta.run(key, String(value));
 }
 
+
+// The same episode is often posted more than once with slightly different titles
+// ("[FINALE]" vs "(FINALE)", "Season 2, Episode 6" vs "Episode 6"). Posts with the same
+// show + episode + platform within DUP_WINDOW_MS are one release: keep the one that has a
+// season number (else the earliest) and hide the rest. Rows are kept so a repost can
+// never reappear on the next fetch. Must run inside a transaction.
+const DUP_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+
+function markDuplicates() {
+  const rows = db
+    .prepare('SELECT id, show, season, episode, platform, timestamp, dup FROM releases WHERE episode IS NOT NULL ORDER BY timestamp')
+    .all();
+  const groups = new Map();
+  for (const r of rows) {
+    const key = `${showKey(r.show || '')}|${r.episode}|${r.platform}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+
+  const hide = new Set();
+  const settle = cluster => {
+    if (cluster.length < 2) return;
+    const seasons = new Set(cluster.map(r => r.season).filter(s => s != null));
+    if (seasons.size > 1) return; // different seasons, not a repost
+    const keep = cluster.find(r => r.season != null) || cluster[0];
+    cluster.forEach(r => { if (r !== keep) hide.add(r.id); });
+  };
+  for (const list of groups.values()) {
+    let cluster = [];
+    for (const r of list) {
+      if (cluster.length && r.timestamp - cluster[cluster.length - 1].timestamp > DUP_WINDOW_MS) {
+        settle(cluster);
+        cluster = [];
+      }
+      cluster.push(r);
+    }
+    settle(cluster);
+  }
+
+  const setDup = db.prepare('UPDATE releases SET dup = ? WHERE id = ?');
+  for (const r of rows) {
+    const want = hide.has(r.id) ? 1 : 0;
+    if (r.dup !== want) setDup.run(want, r.id);
+  }
+}
+
 // Insert/update releases (skipping manually removed ones). Returns how many were new.
 function upsertReleases(releases) {
   return transaction(() => {
@@ -81,6 +132,7 @@ function upsertReleases(releases) {
         r.timestamp, p.show, p.season, p.episode, packPlatforms(p.platforms)
       );
     }
+    markDuplicates();
     return stmts.count.get().n - before;
   });
 }
@@ -89,6 +141,7 @@ function removeRelease(id) {
   return transaction(() => {
     const res = stmts.deleteRelease.run(id);
     if (res.changes > 0) stmts.addRemoved.run(id);
+    markDuplicates();
     return res.changes > 0;
   });
 }
@@ -98,6 +151,7 @@ function deleteReleases(ids) {
   return transaction(() => {
     let n = 0;
     for (const id of ids) n += Number(stmts.deleteRelease.run(id).changes);
+    markDuplicates();
     return n;
   });
 }
@@ -159,7 +213,7 @@ function rowToRelease(row) {
 // Build a WHERE clause from the filter object: { from, to, platforms[], q }.
 // `to` is exclusive.
 function buildWhere({ from, to, platforms, includeUnknown, q }, { skipPlatform = false } = {}) {
-  const where = [];
+  const where = ['dup = 0'];
   const params = [];
   if (from != null) { where.push('timestamp >= ?'); params.push(from); }
   if (to != null) { where.push('timestamp < ?'); params.push(to); }
@@ -217,6 +271,7 @@ function totalCount() {
 
 migrateFromJson();
 reparseIfNeeded();
+transaction(markDuplicates);
 
 module.exports = {
   getMeta, setMeta, upsertReleases, removeRelease, deleteReleases,
