@@ -115,6 +115,8 @@ function renderChips(platforms) {
     }
 }
 
+let knownPlatforms = [];
+
 async function loadFacets() {
     // Facets ignore the platform filter so chips stay clickable
     const p = filterParams();
@@ -123,6 +125,7 @@ async function loadFacets() {
     if (!response.ok) throw new Error('Failed to fetch facets');
     const facets = await response.json();
     if (!rangeBuilt) { buildRangeOptions(facets.oldest); rangeBuilt = true; }
+    knownPlatforms = facets.known || [];
     renderChips(facets.platforms);
 }
 
@@ -272,11 +275,11 @@ function createReleaseCard(release) {
                 <span>\ud83d\udcc5</span>
                 <span>${publishedDate.toLocaleDateString()}</span>
             </div>
-            ${release.platform ? `<div class="meta-item"><span class="platform-badge">${escapeHtml(release.platform)}</span></div>` : ''}
+            <div class="meta-item platform-badges">${platformBadges(release)}</div>
             <button class="download-btn" data-title="${escapeHtml(release.title)}" title="Add to Sonarr">
                 \u2b07\ufe0f
             </button>
-            ${onTailnet && adminMode ? '<button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
+            ${onTailnet && adminMode ? '<button class="edit-btn" title="Edit platforms">\u270f\ufe0f</button><button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
         </div>
     `;
 
@@ -286,7 +289,64 @@ function createReleaseCard(release) {
     const removeBtn = card.querySelector('.remove-btn');
     if (removeBtn) removeBtn.addEventListener('click', () => removeRelease(release));
 
+    const editBtn = card.querySelector('.edit-btn');
+    if (editBtn) editBtn.addEventListener('click', () => togglePlatformEditor(card, release));
+
     return card;
+}
+
+// One badge per platform; "Unknown" when none matched (editable in admin mode)
+function platformBadges(release) {
+    const manual = release.platformManual ? ' title="Set manually"' : '';
+    if (!release.platforms || release.platforms.length === 0) {
+        return `<span class="platform-badge unknown"${manual}>Unknown</span>`;
+    }
+    return release.platforms.map(name => `<span class="platform-badge"${manual}>${escapeHtml(name)}</span>`).join('');
+}
+
+// Admin: inline platform editor under the card's meta row
+function togglePlatformEditor(card, release) {
+    const existing = card.querySelector('.platform-editor');
+    if (existing) { existing.remove(); return; }
+
+    const editor = document.createElement('div');
+    editor.className = 'platform-editor';
+    const checks = knownPlatforms.map(name => `
+        <label><input type="checkbox" value="${escapeHtml(name)}"${release.platforms.includes(name) ? ' checked' : ''}> ${escapeHtml(name)}</label>`).join('');
+    editor.innerHTML = `
+        <div class="editor-checks">${checks}</div>
+        <div class="editor-actions">
+            <button type="button" class="btn-small" data-act="save">Save</button>
+            ${release.platformManual ? '<button type="button" class="btn-small" data-act="auto">Reset to auto</button>' : ''}
+            <button type="button" class="btn-small" data-act="cancel">Cancel</button>
+            <span class="editor-hint">None checked = Unknown</span>
+        </div>`;
+    card.appendChild(editor);
+
+    editor.addEventListener('click', event => {
+        const act = event.target.dataset && event.target.dataset.act;
+        if (act === 'cancel') editor.remove();
+        else if (act === 'save') {
+            savePlatforms(card, release, [...editor.querySelectorAll('input:checked')].map(box => box.value));
+        } else if (act === 'auto') savePlatforms(card, release, null);
+    });
+}
+
+async function savePlatforms(card, release, platforms) {
+    try {
+        const response = await fetch(`/api/releases/${encodeURIComponent(release.id)}/platforms`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ platforms })
+        });
+        if (response.status === 403) { alert('Admin actions are only available from the tailnet.'); return; }
+        if (!response.ok) { alert('Could not save the platforms.'); return; }
+        const data = await response.json();
+        card.replaceWith(createReleaseCard(data.release));
+        loadFacets().catch(() => {}); // refresh the platform chip counts
+    } catch (error) {
+        alert('Could not save the platforms.');
+    }
 }
 
 // Remove an entry after confirmation

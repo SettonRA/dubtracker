@@ -1,7 +1,7 @@
 const express = require('express');
 const path = require('path');
 const db = require('./db');
-const { isDubRelease, showKey } = require('./parse');
+const { isDubRelease, showKey, PLATFORM_NAMES } = require('./parse');
 
 const app = express();
 
@@ -210,7 +210,7 @@ app.get('/api/releases', (req, res) => {
 
 // Platform counts + data span, for building the filter UI
 app.get('/api/facets', (req, res) => {
-  res.json(db.queryFacets(parseFilter(req.query)));
+  res.json({ ...db.queryFacets(parseFilter(req.query)), known: PLATFORM_NAMES });
 });
 
 // Releases grouped by show within the filter — "what had new episodes in this period?"
@@ -258,6 +258,20 @@ app.delete('/api/releases/:id', (req, res) => {
   if (!db.removeRelease(req.params.id)) return res.status(404).json({ error: 'Not found' });
   console.log(`Manually removed ${req.params.id}`);
   res.json({ success: true, remaining: db.totalCount() });
+});
+
+// Admin edit: assign platforms by hand. Body: { platforms: ["Netflix", ...] } (empty list =
+// Unknown) or { platforms: null } to go back to the automatic match.
+app.patch('/api/releases/:id/platforms', express.json(), (req, res) => {
+  if (!isTailnet(req)) return res.status(403).json({ error: 'Admin actions are only available from the tailnet' });
+  const { platforms } = req.body || {};
+  const valid = platforms === null ||
+    (Array.isArray(platforms) && platforms.every(name => PLATFORM_NAMES.includes(name)));
+  if (!valid) return res.status(400).json({ error: 'platforms must be null or a list of known platform names' });
+  const release = db.setPlatforms(req.params.id, platforms === null ? null : [...new Set(platforms)]);
+  if (!release) return res.status(404).json({ error: 'Not found' });
+  console.log(`Platforms for ${req.params.id} set to ${platforms === null ? 'auto' : JSON.stringify(platforms)}`);
+  res.json({ release });
 });
 
 // API endpoint to manually trigger refresh

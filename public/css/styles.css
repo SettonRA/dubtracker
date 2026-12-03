@@ -447,3 +447,26 @@ body.tailnet .download-btn, body.tailnet #adminBtn { display: inline-block; }
     border-color: var(--primary-color);
     color: #fff;
 }
+
+.platform-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.platform-badge.unknown { color: var(--text-secondary); font-style: italic; }
+
+.edit-btn {
+    background: transparent;
+    border: 1px solid #555;
+    border-radius: 6px;
+    cursor: pointer;
+    padding: 4px 8px;
+    margin-left: 6px;
+}
+.edit-btn:hover { background: #2d5a6b; border-color: #2d5a6b; }
+
+.platform-editor {
+    border-top: 1px solid var(--border-color);
+    margin-top: 4px;
+    padding-top: 12px;
+}
+.editor-checks { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 12px; }
+.editor-checks label { cursor: pointer; font-size: 0.95rem; }
+.editor-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.editor-hint { color: var(--text-secondary); font-size: 0.85rem; margin-left: 4px; }

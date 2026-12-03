@@ -32,8 +32,14 @@ const packPlatforms = list => (list.length ? `|${list.join('|')}|` : null);
 const unpackPlatforms = packed => (packed ? packed.split('|').filter(Boolean) : []);
 
 // `dup` = 1 hides a repost of an episode we already have (see markDuplicates).
-if (!db.prepare('PRAGMA table_info(releases)').all().some(c => c.name === 'dup')) {
+const hasColumn = name => db.prepare('PRAGMA table_info(releases)').all().some(c => c.name === name);
+if (!hasColumn('dup')) {
   db.exec('ALTER TABLE releases ADD COLUMN dup INTEGER NOT NULL DEFAULT 0');
+}
+// Hand-assigned platforms (admin edit). NULL = none, use the parsed value in `platform`;
+// '' = explicitly Unknown; '|A|B|' = those platforms. A parser re-run never overwrites it.
+if (!hasColumn('platform_manual')) {
+  db.exec('ALTER TABLE releases ADD COLUMN platform_manual TEXT');
 }
 
 function transaction(fn) {
@@ -55,7 +61,8 @@ const stmts = {
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title, link = excluded.link, author = excluded.author,
       snippet = excluded.snippet, show = excluded.show, season = excluded.season,
-      episode = excluded.episode, platform = excluded.platform
+      episode = excluded.episode,
+      platform = CASE WHEN releases.platform_manual IS NULL THEN excluded.platform ELSE releases.platform END
   `),
   isRemoved: db.prepare('SELECT 1 FROM removed_ids WHERE id = ?'),
   addRemoved: db.prepare('INSERT OR IGNORE INTO removed_ids (id) VALUES (?)'),
@@ -137,6 +144,24 @@ function upsertReleases(releases) {
   });
 }
 
+// Admin edit: set a release's platforms by hand (list, [] = Unknown), or pass null to go
+// back to the parsed value. Returns the updated release, or null if it doesn't exist.
+function setPlatforms(id, list) {
+  return transaction(() => {
+    const row = db.prepare('SELECT title FROM releases WHERE id = ?').get(id);
+    if (!row) return null;
+    if (list === null) {
+      db.prepare('UPDATE releases SET platform_manual = NULL, platform = ? WHERE id = ?')
+        .run(packPlatforms(parseTitle(row.title).platforms), id);
+    } else {
+      db.prepare('UPDATE releases SET platform_manual = ?, platform = ? WHERE id = ?')
+        .run(packPlatforms(list) || '', packPlatforms(list), id);
+    }
+    markDuplicates();
+    return rowToRelease(db.prepare('SELECT * FROM releases WHERE id = ?').get(id));
+  });
+}
+
 function removeRelease(id) {
   return transaction(() => {
     const res = stmts.deleteRelease.run(id);
@@ -182,7 +207,7 @@ function migrateFromJson() {
 function reparseIfNeeded() {
   if (getMeta('parser_version') === String(PARSER_VERSION)) return;
   const rows = db.prepare('SELECT id, title FROM releases').all();
-  const update = db.prepare('UPDATE releases SET show = ?, season = ?, episode = ?, platform = ? WHERE id = ?');
+  const update = db.prepare('UPDATE releases SET show = ?, season = ?, episode = ?, platform = CASE WHEN platform_manual IS NULL THEN ? ELSE platform END WHERE id = ?');
   transaction(() => {
     for (const row of rows) {
       const p = parseTitle(row.title);
@@ -206,7 +231,8 @@ function rowToRelease(row) {
     season: row.season,
     episode: row.episode,
     platform: unpackPlatforms(row.platform).join(', ') || null,
-    platforms: unpackPlatforms(row.platform)
+    platforms: unpackPlatforms(row.platform),
+    platformManual: row.platform_manual != null
   };
 }
 
@@ -274,6 +300,6 @@ reparseIfNeeded();
 transaction(markDuplicates);
 
 module.exports = {
-  getMeta, setMeta, upsertReleases, removeRelease, deleteReleases,
+  getMeta, setMeta, upsertReleases, removeRelease, deleteReleases, setPlatforms,
   queryReleases, queryAll, queryFacets, idsOlderThan, totalCount
 };

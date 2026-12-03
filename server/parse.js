@@ -4,7 +4,7 @@
 //   "Fool Night - Episodes 1-12 (FULL SEASON) - Dub Available Now on Netflix"
 
 // Bump when parsing rules change; the server re-derives stored rows on startup.
-const PARSER_VERSION = 2;
+const PARSER_VERSION = 5;
 
 function isDubRelease(title) {
   const lc = title.toLowerCase();
@@ -13,46 +13,72 @@ function isDubRelease(title) {
   return (hasEpisode && hasAvailable) || lc.includes('full release');
 }
 
-// Canonical platform names, keyed by a loosely-normalised form of what people type.
-const PLATFORM_ALIASES = {
-  crunchyroll: 'Crunchyroll',
-  hidive: 'HiDive',
-  netflix: 'Netflix',
-  hulu: 'Hulu/Disney+',
-  huludisney: 'Hulu/Disney+',
-  disney: 'Hulu/Disney+',
-  primevideo: 'Amazon Prime Video',
-  amazonprimevideo: 'Amazon Prime Video',
-  amazonprime: 'Amazon Prime Video',
-  amazon: 'Amazon Prime Video',
-  youtube: 'YouTube',
-  oceanveil: 'OceanVeil',
-  tubi: 'Tubi',
-  max: 'Max',
-  hbomax: 'Max',
-  funimation: 'Funimation',
-  retrocrush: 'RetroCrush'
-};
+// The platforms we track. Posts are matched to these (typos tolerated, regions and notes
+// ignored); anything that matches none of them is "Unknown" and can be assigned by hand
+// in admin mode. To track a new platform, add it here and bump PARSER_VERSION.
+// `aliases` are lowercase letters/digits only (typos allowed); "Disney+" is matched as "disney".
+const PLATFORMS = [
+  { name: 'Crunchyroll', aliases: ['crunchyroll'] },
+  { name: 'HiDive', aliases: ['hidive'] },
+  { name: 'Netflix', aliases: ['netflix'] },
+  { name: 'Amazon Prime Video', aliases: ['amazon', 'prime', 'primevideo', 'amazonprime'] },
+  { name: 'Hulu/Disney+', aliases: ['hulu', 'disney', 'huludisney'] },
+  { name: 'OceanVeil', aliases: ['oceanveil'] },
+  { name: 'YouTube', aliases: ['youtube'] },
+  // `exact` words must match letter for letter (too short/common to allow typos: "asian")
+  { name: 'Amasian TV', aliases: ['amasiantv'], exact: ['amasian'] }
+];
+const PLATFORM_NAMES = PLATFORMS.map(p => p.name);
 
-function normalizePlatform(raw) {
-  if (!raw) return null;
-  const cleaned = raw.replace(/[!.\s]+$/g, '').trim();
-  if (!cleaned) return null;
-  const key = cleaned.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const plusKey = key.replace(/plus$/, '');
-  return PLATFORM_ALIASES[key] || PLATFORM_ALIASES[plusKey] || cleaned;
+function editDistance(a, b) {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
 }
 
-// "Crunchyroll/Netflix/Prime Video", "Crunchyroll & Hulu", "Prime Video; Available Next Day On Crunchyroll"
-// -> ['Crunchyroll', 'Netflix', 'Amazon Prime Video']
+// Typos allowed by alias length: short words must match exactly so ordinary words
+// ("prime", "hulu") aren't confused with them.
+const tolerance = alias => (alias.length >= 7 ? 2 : alias.length === 6 ? 1 : 0);
+
+function matchPlatform(word) {
+  if (word.length < 4) return null;
+  for (const platform of PLATFORMS) {
+    if (platform.exact && platform.exact.includes(word)) return platform.name;
+    for (const alias of platform.aliases) {
+      if (Math.abs(word.length - alias.length) <= tolerance(alias) && editDistance(word, alias) <= tolerance(alias)) {
+        return platform.name;
+      }
+    }
+  }
+  return null;
+}
+
+// "Crunchyroll/Netflix/Prime Video", "Crunchyroll & Hulu (US Only)", "Cruuchyroll",
+// "Prime Video; Available Next Day On Crunchyroll" -> canonical names, in order, no repeats.
+// Regions and other notes are ignored; text that matches no tracked platform gives [].
 function parsePlatforms(raw) {
   if (!raw) return [];
-  const protectedRaw = raw.replace(/hulu\s*\/\s*disney\+?/gi, 'Hulu~Disney+');
-  const parts = protectedRaw
-    .split(/\s*(?:[\/&,;]|\band\b|\bavailable(?:\s+(?:next\s+day|now))?\s+on\b|\bthen\b)\s*/i)
-    .map(part => normalizePlatform(part.replace(/~/g, '/')))
-    .filter(Boolean);
-  return [...new Set(parts)];
+  const words = raw
+    .replace(/\bamazon\s+channels?\b/gi, ' ') // "Crunchyroll's Amazon Channel" is still Crunchyroll
+    .toLowerCase()
+    .match(/[a-z0-9]+/g) || [];
+  const found = [];
+  const add = name => { if (name && !found.includes(name)) found.push(name); };
+  for (let i = 0; i < words.length; i++) {
+    const single = matchPlatform(words[i]);
+    if (single) { add(single); continue; }
+    // "Hi Dive", "Ocean Veil"
+    const pair = i + 1 < words.length ? matchPlatform(words[i] + words[i + 1]) : null;
+    if (pair) { add(pair); i++; }
+  }
+  return found;
 }
 
 // Key used to group the same show across slightly different post titles.
@@ -64,9 +90,6 @@ function showKey(name) {
 }
 
 function parseTitle(title) {
-  const platformMatch = title.match(/\bavailable(?:\s+now)?\s+on\s+(.+?)\s*$/i);
-  const platforms = parsePlatforms(platformMatch && platformMatch[1]);
-
   const epMatch = title.match(/^(.*?)\s+-\s+(?:Season\s+(\d+),\s*)?Episodes?\s+(\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?)/i);
   let show;
   let season = null;
@@ -78,7 +101,12 @@ function parseTitle(title) {
   } else {
     show = title.split(' - ')[0].trim();
   }
+  // Platforms are named somewhere after the show ("Available Now On X", "available in X",
+  // "Dub Available (US) on Hulu", "later today on X"), so scan everything after the show
+  // name; searching the show itself could match a title that happens to contain a platform.
+  // (If the episode pattern didn't match we can't tell where the show ends: scan it all.)
+  const platforms = parsePlatforms(epMatch ? title.slice(show.length) : title);
   return { show, season, episode, platforms };
 }
 
-module.exports = { PARSER_VERSION, isDubRelease, parseTitle, showKey, normalizePlatform, parsePlatforms };
+module.exports = { PARSER_VERSION, PLATFORM_NAMES, isDubRelease, parseTitle, showKey, parsePlatforms };
