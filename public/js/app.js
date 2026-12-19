@@ -304,8 +304,10 @@ function createShowCard(show) {
 // The title as stored ("Show - Episode 9"), minus the old Reddit "- Dub Available On <platform>" tail.
 function displayTitle(release) {
     const title = release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim() || release.title;
-    // Episodes in the season, when the list knows it: "Firefly Wedding - Episode 9 - (12)"
-    return release.total ? `${title} - (${release.total})` : title;
+    // Episodes in the season, when the list knows it: "Firefly Wedding - Episode 9 - (12)".
+    // Left off the finale, which is already marked "(FINALE)" and is the last episode by definition.
+    const isFinale = release.total && String(release.episode) === String(release.total);
+    return release.total && !isFinale ? `${title} - (${release.total})` : title;
 }
 
 // Display a single release card
