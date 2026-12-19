@@ -303,7 +303,9 @@ function createShowCard(show) {
 
 // The title as stored ("Show - Episode 9"), minus the old Reddit "- Dub Available On <platform>" tail.
 function displayTitle(release) {
-    return release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim() || release.title;
+    const title = release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim() || release.title;
+    // Episodes in the season, when the list knows it: "Firefly Wedding - Episode 9 - (12)"
+    return release.total ? `${title} - (${release.total})` : title;
 }
 
 // Display a single release card

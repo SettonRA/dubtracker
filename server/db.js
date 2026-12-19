@@ -58,6 +58,10 @@ const hasColumn = name => db.prepare('PRAGMA table_info(releases)').all().some(c
 if (!hasColumn('dup')) {
   db.exec('ALTER TABLE releases ADD COLUMN dup INTEGER NOT NULL DEFAULT 0');
 }
+// Episodes in the season, when the MAL list knows it (NULL = unknown, shown as nothing).
+if (!hasColumn('total')) {
+  db.exec('ALTER TABLE releases ADD COLUMN total INTEGER');
+}
 // Legacy: hand-assigned platforms used to be editable. Unused now, kept so old databases open.
 if (!hasColumn('platform_manual')) {
   db.exec('ALTER TABLE releases ADD COLUMN platform_manual TEXT');
@@ -87,8 +91,8 @@ function transaction(fn) {
 
 const stmts = {
   insertRelease: db.prepare(`
-    INSERT OR IGNORE INTO releases (id, title, link, author, snippet, timestamp, show, season, episode, platform)
-    VALUES (?, ?, ?, NULL, '', ?, ?, NULL, ?, ?)
+    INSERT OR IGNORE INTO releases (id, title, link, author, snippet, timestamp, show, season, episode, platform, total)
+    VALUES (?, ?, ?, NULL, '', ?, ?, NULL, ?, ?, ?)
   `),
   isRemoved: db.prepare('SELECT 1 FROM removed_ids WHERE id = ?'),
   addRemoved: db.prepare('INSERT OR IGNORE INTO removed_ids (id) VALUES (?)'),
@@ -160,7 +164,7 @@ function addMalRelease(show, episode, total, malId, timestamp) {
   const finale = total && episode === total ? ' (FINALE)' : '';
   const res = stmts.insertRelease.run(
     id, `${show} - Episode ${episode}${finale}`, `https://myanimelist.net/anime/${malId}`,
-    timestamp, show, String(episode), packPlatforms(withLibrary(show))
+    timestamp, show, String(episode), packPlatforms(withLibrary(show)), total || null
   );
   return Number(res.changes) > 0;
 }
@@ -229,7 +233,12 @@ function recordMalList(list, now = Date.now()) {
       ON CONFLICT(mal_id) DO UPDATE SET title = excluded.title, dubbed = excluded.dubbed,
         total = excluded.total, suspended = excluded.suspended, weekday = excluded.weekday
     `);
-    for (const s of list.streaming) upsertState.run(s.malId, s.title, s.dubbed, s.total, s.suspended ? 1 : 0, s.weekday);
+    // A total that was "?" and later gets filled in (or corrected) also updates the shows' earlier episodes.
+    const setTotal = db.prepare("UPDATE releases SET total = ? WHERE id LIKE ? AND total IS NOT ?");
+    for (const s of list.streaming) {
+      upsertState.run(s.malId, s.title, s.dubbed, s.total, s.suspended ? 1 : 0, s.weekday);
+      if (s.total) setTotal.run(s.total, `mal:${s.malId}:%`, s.total);
+    }
 
     db.exec('DELETE FROM upcoming');
     const insertUpcoming = db.prepare('INSERT INTO upcoming (title, season, date_text, date_ms, confirmed) VALUES (?, ?, ?, ?, ?)');
@@ -325,6 +334,7 @@ function rowToRelease(row) {
     show: row.show,
     season: row.season,
     episode: row.episode,
+    total: row.total == null ? null : Number(row.total),
     platforms: unpackPlatforms(row.platform)
   };
 }
