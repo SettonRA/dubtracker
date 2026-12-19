@@ -1,13 +1,13 @@
 {
   "name": "anime-dub-tracker",
   "version": "1.0.0",
-  "description": "Monitor r/Animedubs for new dub release announcements",
+  "description": "Track new English-dub episode releases from the MyAnimeList dub list",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
     "dev": "nodemon server/index.js"
   },
-  "keywords": ["anime", "dub", "reddit", "tracker"],
+  "keywords": ["anime", "dub", "tracker"],
   "author": "",
   "license": "MIT",
   "dependencies": {

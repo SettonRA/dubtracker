@@ -19,7 +19,7 @@ const state = {
     range: 'week',       // week | month | year | all | y2025 (calendar year)
     platforms: new Set(),
     q: '',
-    view: 'releases',    // releases | shows
+    view: 'releases',    // releases | shows | upcoming
     sort: 'latest',
     page: 1,
     hasMore: false
@@ -30,7 +30,7 @@ function loadStateFromUrl() {
     if (p.get('range')) state.range = p.get('range');
     if (p.get('platform')) state.platforms = new Set(p.get('platform').split(',').filter(Boolean));
     state.q = p.get('q') || '';
-    if (p.get('view') === 'shows') state.view = 'shows';
+    if (p.get('view') === 'shows' || p.get('view') === 'upcoming') state.view = p.get('view');
     if (p.get('sort') === 'name') state.sort = 'name';
 }
 
@@ -115,8 +115,6 @@ function renderChips(platforms) {
     }
 }
 
-let knownPlatforms = [];
-
 async function loadFacets() {
     // Facets ignore the platform filter so chips stay clickable
     const p = filterParams();
@@ -125,7 +123,6 @@ async function loadFacets() {
     if (!response.ok) throw new Error('Failed to fetch facets');
     const facets = await response.json();
     if (!rangeBuilt) { buildRangeOptions(facets.oldest); rangeBuilt = true; }
-    knownPlatforms = facets.known || [];
     renderChips(facets.platforms);
 }
 
@@ -135,7 +132,11 @@ function syncControls() {
     els.showSort.value = state.sort;
     document.getElementById('viewReleases').classList.toggle('active', state.view === 'releases');
     document.getElementById('viewShows').classList.toggle('active', state.view === 'shows');
+    document.getElementById('viewUpcoming').classList.toggle('active', state.view === 'upcoming');
     els.showTools.style.display = state.view === 'shows' ? '' : 'none';
+    // Upcoming shows have no release date yet, so the time range and platform chips don't apply
+    els.range.style.display = state.view === 'upcoming' ? 'none' : '';
+    els.chips.style.display = state.view === 'upcoming' ? 'none' : '';
 }
 
 // Load results for the current filters from page 1
@@ -146,14 +147,20 @@ async function loadResults() {
     els.loading.style.display = 'block';
     els.error.style.display = 'none';
     els.none.style.display = 'none';
+    els.none.textContent = 'No dub releases match these filters.';
     els.loadMore.style.display = 'none';
     els.releases.innerHTML = '';
     els.releases.className = state.view === 'shows' ? 'releases-container shows-container' : 'releases-container';
 
     try {
-        await loadFacets();
-        if (state.view === 'shows') await loadShows();
-        else await loadReleasePage();
+        if (state.view === 'upcoming') {
+            await loadUpcoming();
+        } else {
+            await loadFacets();
+            if (state.view === 'shows') await loadShows();
+            else await loadReleasePage();
+        }
+        loadStatus();
         resetAutoRefresh();
     } catch (error) {
         console.error('Error loading results:', error);
@@ -200,6 +207,65 @@ async function loadShows() {
 
 let currentShows = [];
 
+async function loadUpcoming() {
+    const p = new URLSearchParams();
+    if (state.q) p.set('q', state.q);
+    const response = await fetch(`/api/upcoming?${p}`);
+    if (!response.ok) throw new Error('Failed to fetch');
+    const data = await response.json();
+
+    updateLastUpdated(new Date().toISOString());
+    els.summary.textContent = `${data.total} upcoming show${data.total === 1 ? '' : 's'}`;
+    if (data.items.length === 0) {
+        els.none.textContent = 'No upcoming dubs match.';
+        els.none.style.display = 'block';
+        return;
+    }
+    data.items.forEach(item => els.releases.appendChild(createUpcomingCard(item)));
+}
+
+// When it's due: the date, "Date TBA", or "Unconfirmed" (the list marks those with a *)
+function upcomingTiming(item) {
+    if (item.date) return item.confirmed ? item.date : `${item.date} (unconfirmed)`;
+    return item.confirmed ? 'Date TBA' : 'Unconfirmed';
+}
+
+function createUpcomingCard(item) {
+    const card = document.createElement('div');
+    card.className = 'release-card';
+    card.innerHTML = `
+        <div class="release-header">
+            <div class="release-title">
+                <h2>${escapeHtml(item.title)}</h2>
+            </div>
+        </div>
+        <div class="release-meta">
+            <div class="meta-item">
+                <span>\ud83d\udcc5</span>
+                <span>${escapeHtml(upcomingTiming(item))}</span>
+            </div>
+            <button class="download-btn" data-title="${escapeHtml(item.title)}" title="Add to Sonarr">
+                \u2b07\ufe0f
+            </button>
+        </div>
+    `;
+    const btn = card.querySelector('.download-btn');
+    btn.addEventListener('click', () => openInSonarr(btn));
+    return card;
+}
+
+// Footer: where the data comes from and how fresh the list is
+async function loadStatus() {
+    try {
+        const response = await fetch('/api/status', { cache: 'no-store' });
+        if (!response.ok) return;
+        const s = await response.json();
+        const updated = s.listUpdated ? ` \u2022 list last updated ${escapeHtml(s.listUpdated)}` : '';
+        document.getElementById('sourceInfo').innerHTML =
+            `Episodes from the <a href="${escapeHtml(s.sourceUrl)}" target="_blank" rel="noopener noreferrer">MyAnimeList dub list</a>${updated} \u2022 Checked every 15 minutes`;
+    } catch (error) { /* footer is cosmetic */ }
+}
+
 function episodeLabel(item) {
     if (!item.episode) return 'Release';
     const season = item.season ? `S${item.season} ` : '';
@@ -221,7 +287,7 @@ function createShowCard(show) {
             ${show.items.map(item => `
                 <li>
                     <span class="ep">${escapeHtml(episodeLabel(item))}</span>
-                    <a href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.platform || 'Unknown platform')}</a>
+                    <a href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer">MyAnimeList</a>
                     <span class="when">${new Date(item.timestamp).toLocaleDateString()}</span>
                 </li>`).join('')}
         </ul>
@@ -234,12 +300,9 @@ function createShowCard(show) {
     return card;
 }
 
-// Drop the trailing "- Dub Now Available On <platform>" text; the platform badge covers it.
+// The title as stored ("Show - Episode 9"), minus the old Reddit "- Dub Available On <platform>" tail.
 function displayTitle(release) {
-    // Only trim when a real streaming platform was found ("CineClark" is added automatically)
-    if (!release.platforms.some(name => name !== 'CineClark')) return release.title;
-    const trimmed = release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim();
-    return trimmed || release.title;
+    return release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim() || release.title;
 }
 
 // Display a single release card
@@ -280,7 +343,7 @@ function createReleaseCard(release) {
             <button class="download-btn" data-title="${escapeHtml(release.title)}" title="Add to Sonarr">
                 \u2b07\ufe0f
             </button>
-            ${onTailnet && adminMode ? '<button class="edit-btn" title="Edit platforms">\u270f\ufe0f</button><button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
+            ${onTailnet && adminMode ? '<button class="remove-btn" title="Remove this entry">\ud83d\uddd1\ufe0f</button>' : ''}
         </div>
     `;
 
@@ -290,65 +353,12 @@ function createReleaseCard(release) {
     const removeBtn = card.querySelector('.remove-btn');
     if (removeBtn) removeBtn.addEventListener('click', () => removeRelease(release));
 
-    const editBtn = card.querySelector('.edit-btn');
-    if (editBtn) editBtn.addEventListener('click', () => togglePlatformEditor(card, release));
-
     return card;
 }
 
-// One badge per platform; "Unknown" when none matched (editable in admin mode)
+// CineClark badge (the only platform) when the show is in our library
 function platformBadges(release) {
-    const manual = release.platformManual ? ' title="Set manually"' : '';
-    if (!release.platforms || release.platforms.length === 0) {
-        return `<span class="platform-badge unknown"${manual}>Unknown</span>`;
-    }
-    const sorted = [...release.platforms].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-    return sorted.map(name => `<span class="platform-badge"${manual}>${escapeHtml(name)}</span>`).join('');
-}
-
-// Admin: inline platform editor under the card's meta row
-function togglePlatformEditor(card, release) {
-    const existing = card.querySelector('.platform-editor');
-    if (existing) { existing.remove(); return; }
-
-    const editor = document.createElement('div');
-    editor.className = 'platform-editor';
-    const checks = knownPlatforms.map(name => `
-        <label><input type="checkbox" value="${escapeHtml(name)}"${release.platforms.includes(name) ? ' checked' : ''}> ${escapeHtml(name)}</label>`).join('');
-    editor.innerHTML = `
-        <div class="editor-checks">${checks}</div>
-        <div class="editor-actions">
-            <button type="button" class="btn-small" data-act="save">Save</button>
-            ${release.platformManual ? '<button type="button" class="btn-small" data-act="auto">Reset to auto</button>' : ''}
-            <button type="button" class="btn-small" data-act="cancel">Cancel</button>
-            <span class="editor-hint">None checked = Unknown</span>
-        </div>`;
-    card.appendChild(editor);
-
-    editor.addEventListener('click', event => {
-        const act = event.target.dataset && event.target.dataset.act;
-        if (act === 'cancel') editor.remove();
-        else if (act === 'save') {
-            savePlatforms(card, release, [...editor.querySelectorAll('input:checked')].map(box => box.value));
-        } else if (act === 'auto') savePlatforms(card, release, null);
-    });
-}
-
-async function savePlatforms(card, release, platforms) {
-    try {
-        const response = await fetch(`/api/releases/${encodeURIComponent(release.id)}/platforms`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ platforms })
-        });
-        if (response.status === 403) { alert('Admin actions are only available from the tailnet.'); return; }
-        if (!response.ok) { alert('Could not save the platforms.'); return; }
-        const data = await response.json();
-        card.replaceWith(createReleaseCard(data.release));
-        loadFacets().catch(() => {}); // refresh the platform chip counts
-    } catch (error) {
-        alert('Could not save the platforms.');
-    }
+    return (release.platforms || []).map(name => `<span class="platform-badge">${escapeHtml(name)}</span>`).join('');
 }
 
 // Remove an entry after confirmation
@@ -373,27 +383,19 @@ It won't come back on the next refresh.`)) return;
     loadResults();
 }
 
-// Calculate time ago
+// How long ago, by calendar day only: the list is edited by hand, so the hour isn't reliable.
 function getTimeAgo(date) {
-    const seconds = Math.floor((new Date() - date) / 1000);
-    
-    const intervals = {
-        year: 31536000,
-        month: 2592000,
-        week: 604800,
-        day: 86400,
-        hour: 3600,
-        minute: 60
-    };
-
-    for (const [unit, secondsInUnit] of Object.entries(intervals)) {
-        const interval = Math.floor(seconds / secondsInUnit);
-        if (interval >= 1) {
-            return `${interval} ${unit}${interval > 1 ? 's' : ''} ago`;
-        }
+    const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const days = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86400000);
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days < 7) return `${days} days ago`;
+    const intervals = [['year', 365], ['month', 30], ['week', 7]];
+    for (const [unit, size] of intervals) {
+        const n = Math.floor(days / size);
+        if (n >= 1) return `${n} ${unit}${n > 1 ? 's' : ''} ago`;
     }
-
-    return 'Just now';
+    return `${days} days ago`;
 }
 
 // Update last updated timestamp
@@ -470,6 +472,10 @@ document.getElementById('viewReleases').addEventListener('click', () => {
 });
 document.getElementById('viewShows').addEventListener('click', () => {
     state.view = 'shows';
+    loadResults();
+});
+document.getElementById('viewUpcoming').addEventListener('click', () => {
+    state.view = 'upcoming';
     loadResults();
 });
 

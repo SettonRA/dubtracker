@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Anime Dub Tracker - r/Animedubs</title>
+    <title>Anime Dub Tracker</title>
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
@@ -21,6 +21,7 @@
                 <div class="view-toggle" role="group" aria-label="View">
                     <button id="viewReleases" class="toggle active" type="button">Releases</button>
                     <button id="viewShows" class="toggle" type="button">Shows</button>
+                    <button id="viewUpcoming" class="toggle" type="button">Upcoming</button>
                 </div>
             </div>
             <div id="platformChips" class="chips" aria-label="Platforms"></div>
@@ -65,9 +66,9 @@
     </div>
 
     <footer>
-        <p>Monitoring <a href="https://www.reddit.com/r/Animedubs/new/" target="_blank">r/Animedubs</a> • Updates every 15 minutes</p>
+        <p id="sourceInfo">Episodes from the <a href="https://myanimelist.net/forum/?topicid=1692966" target="_blank" rel="noopener noreferrer">MyAnimeList dub list</a> • Checked every 15 minutes</p>
     </footer>
 
-    <script src="js/app.js?v=14"></script>
+    <script src="js/app.js?v=16"></script>
 </body>
 </html>

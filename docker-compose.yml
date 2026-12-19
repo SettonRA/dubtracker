@@ -13,8 +13,6 @@ services:
       # The API key goes in .env next to this file (unset = feature off).
       - SONARR_URL=http://192.168.1.12:8981
       - SONARR_API_KEY=${SONARR_API_KEY:-}
-      # How far back to backfill history from the archive on startup (0 = off)
-      - BACKFILL_DAYS=${BACKFILL_DAYS:-365}
     volumes:
       # SQLite database (dubtracker.db) lives here (survives restarts / redeploys).
       - ./data:/app/data
