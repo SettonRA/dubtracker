@@ -244,6 +244,7 @@ function createUpcomingCard(item) {
                 <span>\ud83d\udcc5</span>
                 <span>${escapeHtml(upcomingTiming(item))}</span>
             </div>
+            <div class="meta-item platform-badges">${platformBadges(item)}</div>
             <button class="download-btn" data-title="${escapeHtml(item.title)}" title="Add to Sonarr">
                 \u2b07\ufe0f
             </button>

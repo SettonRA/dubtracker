@@ -257,7 +257,9 @@ function queryUpcoming(q) {
       season: u.season,
       date: u.date_text,
       dateMs: u.date_ms == null ? null : Number(u.date_ms),
-      confirmed: Boolean(u.confirmed)
+      confirmed: Boolean(u.confirmed),
+      // CineClark = an earlier season is already in our library
+      platforms: withLibrary(u.title)
     }));
   const rank = u => (!u.confirmed ? 2 : u.dateMs == null ? 1 : 0);
   items.sort((a, b) => rank(a) - rank(b) || (a.dateMs ?? 0) - (b.dateMs ?? 0) || a.title.localeCompare(b.title));
