@@ -303,7 +303,9 @@ function createShowCard(show) {
 
 // The title as stored ("Show - Episode 9"), minus the old Reddit "- Dub Available On <platform>" tail.
 function displayTitle(release) {
-    const title = release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim() || release.title;
+    let title = release.title.replace(/\s+-\s+(?:dub\s+)?(?:now\s+)?available\b.*$/i, '').trim() || release.title;
+    // Episode 1 is the premiere (the card is also coloured green); finales already say "(FINALE)"
+    if (String(release.episode) === '1' && !/premiere/i.test(title)) title += ' (PREMIERE)';
     // Episodes in the season, when the list knows it: "Firefly Wedding - Episode 9 - (12)".
     // Left off the finale, which is already marked "(FINALE)" and is the last episode by definition.
     const isFinale = release.total && String(release.episode) === String(release.total);
