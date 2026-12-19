@@ -56,7 +56,8 @@ async function fetchDubReleases() {
 // ---- Filters -------------------------------------------------------------
 
 // Query params -> { from, to, platforms[], q }. `to` is exclusive (ms epoch).
-//   range=week|month|year|all (default week)  — rolling windows ending now
+//   range=today|week|month|year|all (default week) — rolling windows ending now; today = since
+//                                             `since` (the visitor's local midnight, ms epoch)
 //   year=2025                                 — that calendar year (UTC), wins over range
 //   platform=CineClark                        — comma separated (CineClark is the only platform)
 //   q=text                                    — title substring
@@ -70,7 +71,11 @@ function parseFilter(query) {
     to = Date.UTC(year + 1, 0, 1);
   } else {
     const days = { week: 7, month: 30, year: 365 }[query.range || 'week'];
-    if (query.range !== 'all') from = now - (days || 7) * DAY_MS;
+    if (query.range === 'today') {
+      // The browser knows where its own midnight is; ignore anything implausible
+      const since = Number(query.since);
+      from = Number.isFinite(since) && since > now - 2 * DAY_MS && since <= now ? since : now - DAY_MS;
+    } else if (query.range !== 'all') from = now - (days || 7) * DAY_MS;
   }
   const platforms = String(query.platform || '')
     .split(',')

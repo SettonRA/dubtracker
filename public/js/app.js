@@ -16,7 +16,7 @@ const tailnetReady = fetch('/api/whoami', { cache: 'no-store' })
 
 // ---- Filter state (mirrored in the URL so views are linkable) ----
 const state = {
-    range: 'week',       // week | month | year | all | y2025 (calendar year)
+    range: 'week',       // today | week | month | year | all | y2025 (calendar year)
     platforms: new Set(),
     q: '',
     view: 'releases',    // releases | shows | upcoming
@@ -49,6 +49,7 @@ function filterParams() {
     const p = new URLSearchParams();
     if (/^y\d{4}$/.test(state.range)) p.set('year', state.range.slice(1));
     else p.set('range', state.range);
+    if (state.range === 'today') p.set('since', new Date().setHours(0, 0, 0, 0)); // local midnight
     if (state.platforms.size) p.set('platform', [...state.platforms].join(','));
     if (state.q) p.set('q', state.q);
     return p;
@@ -79,7 +80,7 @@ const els = {
 let rangeBuilt = false;
 function buildRangeOptions(oldestMs) {
     const options = [
-        ['week', 'Last week'], ['month', 'Last month'], ['year', 'Last 12 months'], ['all', 'All time']
+        ['today', 'Today'], ['week', 'Last week'], ['month', 'Last month'], ['year', 'Last 12 months'], ['all', 'All time']
     ];
     if (oldestMs) {
         const thisYear = new Date().getUTCFullYear();
