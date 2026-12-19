@@ -26,7 +26,10 @@ body {
 }
 
 .container {
-    max-width: 1200px;
+    /* Fixed width (shrinking only on narrow screens): without it the page, and so the cards,
+       resized to the longest title in the current list. */
+    width: 100%;
+    max-width: 960px;
     margin: 0 auto;
     padding: 20px;
     flex: 1;
