@@ -448,6 +448,9 @@ body.tailnet .download-btn, body.tailnet #adminBtn { display: inline-block; }
     color: #fff;
 }
 
+/* "Today" in the tag teal, so new additions stand out */
+.is-today { color: var(--secondary-color); font-weight: 600; }
+
 .platform-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .platform-badge.unknown { color: var(--text-secondary); font-style: italic; }
 

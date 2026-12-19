@@ -340,7 +340,7 @@ function createReleaseCard(release) {
         <div class="release-meta">
             <div class="meta-item">
                 <span>\ud83d\udd52</span>
-                <span>${timeAgo}</span>
+                <span${timeAgo === 'Today' ? ' class="is-today"' : ''}>${timeAgo}</span>
             </div>
             <div class="meta-item">
                 <span>\ud83d\udcc5</span>
