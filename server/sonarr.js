@@ -81,6 +81,10 @@ function buildMatcher(series) {
       const base = normalizeTitle(String(show || '').split(/\s*:\s*|\s+-\s+/)[0]);
       if (base !== key && base.length >= 8) found = lookup(base);
     }
+    // ...or the show is a library title with an arc appended and no separator
+    // ("MASHLE: MAGIC AND MUSCLES The Tri-Magicathlon ... Arc"). Long titles only, so a short
+    // one can't match everything that starts with it.
+    if (!found) found = list.some(other => other.length >= 10 && key.startsWith(other));
     cache.set(key, found);
     return found;
   };
