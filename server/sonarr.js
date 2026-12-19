@@ -61,14 +61,25 @@ function buildMatcher(series) {
   }
   const list = [...keys];
   const cache = new Map();
+
+  const lookup = key => {
+    if (key.length < 3) return false;
+    if (keys.has(key)) return true;
+    const tolerance = typosAllowed(key.length);
+    return tolerance > 0 && list.some(other => Math.abs(other.length - key.length) <= tolerance && editDistance(key, other) <= tolerance);
+  };
+
   return show => {
     const key = normalizeTitle(show);
     if (key.length < 3) return false;
     if (cache.has(key)) return cache.get(key);
-    let found = keys.has(key);
-    const tolerance = typosAllowed(key.length);
-    if (!found && tolerance > 0) {
-      found = list.some(other => Math.abs(other.length - key.length) <= tolerance && editDistance(key, other) <= tolerance);
+    let found = lookup(key);
+    // MyAnimeList names a cour by its arc ("Tokyo Revengers: War of the Three Titan Arc") while
+    // Sonarr lists the show once under its main title, so try the name before the subtitle.
+    // The base must be long enough ("Fate", "Re") that it can't match unrelated shows.
+    if (!found) {
+      const base = normalizeTitle(String(show || '').split(/\s*:\s*|\s+-\s+/)[0]);
+      if (base !== key && base.length >= 8) found = lookup(base);
     }
     cache.set(key, found);
     return found;
